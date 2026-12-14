@@ -374,7 +374,7 @@ class DesktopContractTest(unittest.TestCase):
     def test_max_inflight_default_and_env_override(self):
         pool = accounts.AccountPool(self.accounts_dir,
                                     log=lambda *a, **k: None)
-        self.assertEqual(pool.max_inflight, 2)
+        self.assertEqual(pool.max_inflight, 6)
         with mock.patch.dict(os.environ, {"TRAE_MAX_INFLIGHT": "5"}, clear=False):
             pool = accounts.AccountPool(self.accounts_dir,
                                         log=lambda *a, **k: None)
@@ -386,7 +386,7 @@ class DesktopContractTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TRAE_MAX_INFLIGHT": "bad"}, clear=False):
             pool = accounts.AccountPool(self.accounts_dir,
                                         log=lambda *a, **k: None)
-            self.assertEqual(pool.max_inflight, 2)
+            self.assertEqual(pool.max_inflight, 6)
         explicit = accounts.AccountPool(self.accounts_dir,
                                         log=lambda *a, **k: None,
                                         max_inflight=3)

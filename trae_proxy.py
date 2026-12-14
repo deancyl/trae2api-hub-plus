@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.3"
+VERSION = "1.13.4"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7669,6 +7669,36 @@ class RateLimited(Exception):
 # 上游频控（model_cooldowns，由上游 HTTP 429 设置）。
 ERROR_COOLDOWN_WAIT_MAX = 10.0
 
+# 并发槽位满载时的排队等待上限（秒）：当本区域所有健康账号都仅因
+# inflight >= max_inflight 而暂时无空闲时，短暂轮询等槽释放，
+# 避免多会话并行瞬时被误报成 "503 cooling down"。
+SLOT_WAIT_MAX = 15.0
+SLOT_WAIT_INTERVAL = 0.25
+
+
+def _slot_wait_budget():
+    raw = os.environ.get("TRAE_SLOT_WAIT_MAX")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, float(SLOT_WAIT_MAX))
+
+
+def _has_saturated_ready_account(realm, model, exclude=None):
+    """是否存在就绪但仅因并发满载（inflight >= max_inflight）被跳过的账号。"""
+    if not POOL or not getattr(POOL, "max_inflight", 0):
+        return False
+    exclude = exclude or set()
+    now = time.time()
+    for a in POOL.accounts:
+        if a.realm != realm or a.uid in exclude:
+            continue
+        if a.ready(model=model, now=now) and POOL._saturated(a):
+            return True
+    return False
+
 
 def _realm_ready_total(realm, model=None):
     """本区域当前可轮换的就绪账号数 —— **唯一口径**（#29 的成因就是两处口径分叉）。
@@ -8274,12 +8304,35 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
     last_429_detail = ""
     saw_429 = False
     waited_cool = False
+    waited_slot = False
+    saw_saturated = False
 
     for _ in range(total + 2):
         account = POOL.pick_for_session(realm=realm, session_key=session_key,
                                         exclude=tried, model=model) if POOL else None
         if account is None:
-            if not waited_cool:
+            if not waited_slot and _has_saturated_ready_account(
+                    realm, model, exclude=tried):
+                waited_slot = True
+                saw_saturated = True
+                budget = _slot_wait_budget()
+                if budget > 0:
+                    log("all ready accounts for realm '%s' model '%s' are at "
+                        "max_inflight (%d) - waiting up to %.1fs for a slot"
+                        % (realm, model, getattr(POOL, "max_inflight", 0),
+                           budget), level="WARN", tag="chat")
+                    deadline = time.monotonic() + budget
+                    while time.monotonic() < deadline:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            break
+                        time.sleep(min(SLOT_WAIT_INTERVAL, rem))
+                        account = POOL.pick_for_session(
+                            realm=realm, session_key=session_key,
+                            exclude=tried, model=model)
+                        if account is not None:
+                            break
+            if account is None and not waited_cool:
                 wait = _short_error_cooldown_wait(realm, model, exclude=tried)
                 if wait > 0:
                     waited_cool = True
@@ -8288,7 +8341,8 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                         % (model, wait), level="WARN", tag="chat")
                     time.sleep(wait + 0.25)
                     continue
-            break
+            if account is None:
+                break
         if trae_realm(account.realm) != realm:
             if session_key and POOL:
                 POOL.affinity.unbind(session_key)
@@ -8474,6 +8528,13 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
     throttled, wait = realm_model_throttled(realm, model)
     if throttled:
         raise RateLimited(None, "usage exceeds frequency limit", wait=wait)
+    if saw_saturated or _has_saturated_ready_account(realm, model, exclude=tried):
+        raise RateLimited(
+            None,
+            "all accounts for realm '%s' are busy (max_inflight=%d)"
+            % (realm, getattr(POOL, "max_inflight", 0)),
+            wait=3,
+        )
     raise RuntimeError(
         "no usable account for realm '%s': all are disabled, cooling down, "
         "or expired" % realm)

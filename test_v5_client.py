@@ -213,6 +213,57 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             acc.note_error("Trae 4008: quota exhausted", code=4008, model="MiniMax-M4", cooldown=60, persist=False)
             self.assertTrue(acc.in_cooldown())
 
+    def test_open_upstream_slot_wait_and_busy_timeout(self):
+        import tempfile
+        import threading
+        import time as _t
+        from unittest import mock
+        import trae_accounts as A
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Default max_inflight is 6
+            default_pool = A.AccountPool(td, log=lambda *a, **k: None)
+            self.assertEqual(default_pool.max_inflight, 6)
+
+            # 2. Saturated pool waits for slot release and succeeds
+            pool = A.AccountPool(td, log=lambda *a, **k: None, max_inflight=1)
+            acc = A.Account(
+                {"uid": "u_slot", "token": "t_slot", "realm": "cn",
+                 "expiredAt": _t.time() + 3600},
+                path=os.path.join(td, "u_slot.json"),
+            )
+            pool.accounts = [acc]
+            acc.add_inflight()  # saturate max_inflight=1
+
+            def _release_later():
+                _t.sleep(0.12)
+                acc.release_inflight()
+
+            fake_resp = FakeStream(["event:request_completion\n", 'data:{"status":"completed"}\n'])
+            payload = {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}
+            t = threading.Thread(target=_release_later, daemon=True)
+            t.start()
+            with mock.patch.object(P, "POOL", pool), \
+                 mock.patch.object(P, "SLOT_WAIT_MAX", 2.0), \
+                 mock.patch.object(P, "SLOT_WAIT_INTERVAL", 0.05), \
+                 mock.patch.object(P, "_open_solo_upstream", return_value=fake_resp):
+                resp, picked, _ = P.open_upstream(payload, target_realm="cn", solo_model="minimax-m4")
+                self.assertEqual(picked.uid, "u_slot")
+                resp.close()
+            t.join(timeout=1.0)
+
+            # 3. Persistent saturation beyond SLOT_WAIT_MAX raises RateLimited (429), not 503 cooling down
+            acc.add_inflight()
+            try:
+                with mock.patch.object(P, "POOL", pool), \
+                     mock.patch.object(P, "SLOT_WAIT_MAX", 0.15), \
+                     mock.patch.object(P, "SLOT_WAIT_INTERVAL", 0.05):
+                    with self.assertRaises(P.RateLimited) as ctx:
+                        P.open_upstream(payload, target_realm="cn", solo_model="minimax-m4")
+                    self.assertIn("busy", ctx.exception.detail)
+            finally:
+                acc.release_inflight()
+
 
 if __name__ == "__main__":
     unittest.main()

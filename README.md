@@ -1,7 +1,7 @@
 # Trae2API-Hub — 国际版、国内版双区多账号网关中枢
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.13.3_(Fork)-2496ED?style=flat-square" alt="Version 1.13.3">
+  <img src="https://img.shields.io/badge/Release-v1.13.4_(Fork)-2496ED?style=flat-square" alt="Version 1.13.4">
   <img src="https://img.shields.io/badge/Upstream-v1.11.0-64748B?style=flat-square" alt="Upstream v1.11.0">
   <img src="https://img.shields.io/badge/Python-3.11+-blue.svg?style=flat-square" alt="Python">
   <img src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square" alt="OpenAI API">
@@ -13,8 +13,8 @@
 
 **Trae2API-Hub** 把 Trae **国际版**与**国内版**的原生模型服务封装成标准 **OpenAI 兼容 API**，支持 Chat Completions、Responses（Codex / Claude Code）与 Anthropic Messages。项目提供双区账号池、自动换区、模型目录、流式推理、工具调用，以及一套完整的 Web 监控看板。
 
-> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.13.3）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
-> 重点围绕 **原生纯 HTTP `v5/generate` 引擎（彻底解决账单消耗明细项目/模型空白 + 100% 保留 Codex 工具链 + `Kuka-T` 0x 免费全功能工具调用与零排队直连）、模型级冷却隔离防误锁、Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.13.3）](#-fork-演进说明v1120--v1133架构思路对比与-todo)。
+> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.13.4）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
+> 重点围绕 **原生纯 HTTP `v5/generate` 引擎（彻底解决账单消耗明细项目/模型空白 + 100% 保留 Codex 工具链 + `Kuka-T` 0x 免费全功能工具调用与零排队直连）、多会话高并发排队等槽与模型级冷却隔离、Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.13.4）](#-fork-演进说明v1120--v1134架构思路对比与-todo)。
 >
 > **1.1.5 的核心变化：模型状态更准确。** 官方客户端可用、但网关 raw_chat 未接入的模型标为「仅 App」，不再误显示为「不可用」；同 Key 模型行自动去重。 看板现在直接读取 Trae v2 entitlement 的 usage_summary，并同时展示国内版与国际版账号。 看板检测到新版本后会显示顶部徽标与「一键更新」按钮，点击即可下载、备份、替换并自动重启。
 >
@@ -443,9 +443,9 @@ python _diag_gateway.py --chat
 
 ---
 
-## 🔥 Fork 演进说明（v1.12.0 → v1.13.3）：架构思路、对比与 TODO
+## 🔥 Fork 演进说明（v1.12.0 → v1.13.4）：架构思路、对比与 TODO
 
-本分支基于上游 `v1.11.0` 围绕 **原生 `v5/generate` 协议破局、Codex Desktop 深度兼容、低风控防检测、高可靠 Windows 桌面常驻运维** 完成了 9 个连续迭代：
+本分支基于上游 `v1.11.0` 围绕 **原生 `v5/generate` 协议破局、Codex Desktop 深度兼容、低风控防检测、高可靠 Windows 桌面常驻运维** 完成了 10 个连续迭代：
 
 | 版本 | 核心演进内容 |
 | :--- | :--- |
@@ -458,6 +458,7 @@ python _diag_gateway.py --chat
 | **v1.13.1** | 修复看板「智能体配置 → 本机客户端」展开「检测依据与配置位置」时因 `overview()` 缺失 `evidence`/`config_paths` 字段导致误显示“未检测到安装痕迹”的原版遗留缺陷；为 `sync_codex_desktop_catalog()` 与 `_apply_codex()` 增加防空模型目录覆写保护，彻底杜绝 Codex Desktop 报 `must contain at least one model` |
 | **v1.13.2** | **彻底破局 `Kuka-T` 外部工具调用**：`trae_v5_client.py` 将 `Kuka-T` 切换至 `agent_type: "solo_agent_remote"` 并开放 `capabilities.mcp_tools`，实测 **零排队秒出** 且直接放行 `mcp_codex_*` 原生工具调用；解除 `trae_proxy.py` 对 `Kuka-T` 带 `tools` 请求的硬拦截，**Codex Desktop 现已支持直接选用 `Kuka-T [0x 免费]` 执行完整 `exec_command` / `apply_patch` 工具流** |
 | **v1.13.3** | **修复单号池并发/瞬时失败误触发全局 `503 cooling down`**：`trae_accounts.py` 将带 `model` 参数的瞬时错误/限流（`429`、`4011`、`502`/超时等）改为**模型级冷却隔离**（`model_cooldowns[model]`），不再冻结全局 `cooldown_until`（单个模型抖动绝不影响其他模型）；`trae_proxy.py` 将单号池瞬时 5xx/4xx 冷却压至 `3s`（落入自动等待重试窗口内），避免中断 Codex 多轮任务 |
+| **v1.13.4** | **彻底支持 Codex 多会话并发**：`trae_accounts.py` 将默认单号并发上限 `TRAE_MAX_INFLIGHT` 从 `2` 提升至 `6`（对齐 Trae CN 官方 `sub_agent_concurrency.limit=5` + 主会话 = `6`，环境变量仍可覆盖）；`trae_proxy.py` 新增饱和等槽机制（`SLOT_WAIT_MAX=15s`，支持 `TRAE_SLOT_WAIT_MAX` 覆盖），当健康账号仅因并发满载无空闲时自动轮询等槽释放，超时返回明确的 `429 busy` 供客户端退避重试，不再 40ms 秒抛误导性的 `503 cooling down` |
 
 ### 一、核心变动思路详解
 
@@ -485,9 +486,9 @@ python _diag_gateway.py --chat
 
 ---
 
-### 二、原版（v1.11.0）与本 Fork 版（v1.13.3）利弊对比
+### 二、原版（v1.11.0）与本 Fork 版（v1.13.4）利弊对比
 
-| 维度 | 原版（v1.11.0） | 本 Fork 版（v1.13.3） |
+| 维度 | 原版（v1.11.0） | 本 Fork 版（v1.13.4） |
 | :--- | :--- | :--- |
 | **跨平台与轻量度** | **优势**：纯 Python 跨平台，Docker/Linux/macOS 开箱即用，代码改动面小 | **取舍**：核心网关依然 100% 跨平台，但新增的托盘伴侣与 VBS 启动器面向 **Windows 桌面端深度定制** |
 | **防检测与指纹一致性** | **劣势**：SOLO 头硬编码 `antigravity-cockpit-tools`、`Trae/0.1.61`、`X-App-Version: default`，与本机客户端指纹严重冲突 | **优势**：清除第三方标识，自动同步本机 `product.json` 与 `TinyStorage` / `storage.json` 真实设备指纹，同任务复用 24 位 hex `session_id` 并带并发节流 |
