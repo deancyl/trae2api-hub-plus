@@ -1,48 +1,44 @@
 {
  "schema": 1,
  "realm": "cn",
- "generated_at": 1792345773,
+ "generated_at": 1797255166,
  "source": {
   "kind": "client-state-vscdb",
   "client": "Trae CN（国内版）",
   "db": "%APPDATA%/Trae CN/User/globalStorage/state.vscdb",
-  "db_mtime": "2026-10-17T13:49:08",
-  "key": "<uid:16>_AI.agent.model.model_list_map",
+  "db_mtime": "2026-12-14T21:26:39",
+  "key": "<key:45>",
   "groups": {
-   "chat_v3": 20,
-   "builder_v3": 10,
-   "builder": 8,
-   "code_reviewer": 2,
-   "code_review_summary": 2,
-   "refactor": 4,
-   "solo_agent": 20
+   "solo_agent": 24,
+   "agent": 7,
+   "solo_coder": 12,
+   "solo_agent_lite": 22,
+   "solo_agent_remote": 24,
+   "solo_work_lite": 21,
+   "solo_work_remote": 21,
+   "solo_design_lite": 2,
+   "solo_design_remote": 2
   }
  },
- "chat_groups": [
-  "chat_v3",
-  "builder_v3",
-  "builder"
- ],
- "primary_group": "chat_v3",
+ "chat_groups": [],
+ "primary_group": "solo_agent",
  "models": [
   {
    "name": "Doubao-Seed-Code",
    "multimodal": true,
    "is_default": true,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"parallel_tool_calling\":false,\"use_v2_process\":true}",
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
    "display_name": "Seed-Code",
    "prompt_max_tokens": 224000,
    "context_window_size": {
-    "max": null,
+    "max": [
+     256000
+    ],
     "default": 256000
    },
    "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
+   "model_type": "reasoning_model",
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
@@ -50,28 +46,20 @@
    "status": true,
    "fee_model_level": 2,
    "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": null
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
-    "max": null,
-    "default": null
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -91,10 +79,10 @@
      "subKey": "subsidy_member_discount",
      "data": {
       "current": {
-       "discount_type": "subsidy",
+       "discount_type": "member",
        "before_consumption_rate": 0.12,
-       "consumption_rate": 0.06,
-       "discount": 50
+       "consumption_rate": 0.03,
+       "discount": 25
       },
       "member": {
        "before_consumption_rate": 0.12,
@@ -111,7 +99,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.06
+      "rate": 0.03
      }
     },
     "multimodal": {
@@ -119,31 +107,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 256000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
    "max_tokens": 32000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 256000
+    "dev": 256000,
+    "max": 256000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -153,16 +123,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Doubao-Seed-Code",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "Doubao-Seed-Code",
    "key": "Doubao-Seed-Code",
    "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_coder",
+    "solo_agent_lite",
+    "solo_agent_remote"
    ],
    "context_window": 256000,
-   "context_window_max": null,
+   "context_window_max": 256000,
    "thinking": {
     "supported": true,
     "options": [
@@ -171,7 +148,7 @@
     ],
     "default_level": "high"
    },
-   "consumption_rate": 0.06,
+   "consumption_rate": 0.03,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -186,191 +163,6 @@
    "realm": "cn"
   },
   {
-   "name": "DeepSeek-V4-Flash-Official",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "DeepSeek-V4-Flash",
-   "prompt_max_tokens": 936000,
-   "context_window_size": {
-    "max": [
-     1000000
-    ],
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": {
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": 70
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": 1,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "activity_discount": {
-     "enable": true,
-     "subKey": "off_peak_discount",
-     "data": {
-      "current": {
-       "discount_type": "none",
-       "before_consumption_rate": 0.2,
-       "consumption_rate": 0.2,
-       "discount": 100
-      },
-      "off_peak": {
-       "before_consumption_rate": 0.2,
-       "after_consumption_rate": 0.1,
-       "discount": 50,
-       "time_windows": [
-        {
-         "weekdays": [
-          1,
-          2,
-          3,
-          4,
-          5,
-          6,
-          7
-         ],
-         "start_minute": 0,
-         "end_minute": 480
-        },
-        {
-         "weekdays": [
-          1,
-          2,
-          3,
-          4,
-          5,
-          6,
-          7
-         ],
-         "start_minute": 1320,
-         "end_minute": 1440
-        }
-       ]
-      }
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.2
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
-   },
-   "reasoning_effort_config": {
-    "support_thinking": true,
-    "options": [
-     "light",
-     "high",
-     "extra_high"
-    ],
-    "default_level": "high"
-   },
-   "upstream_key": "DeepSeek-V4-Flash-Official",
-   "key": "DeepSeek-V4-Flash-Official",
-   "groups": [
-    "chat_v3",
-    "solo_agent"
-   ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
-   "thinking": {
-    "supported": true,
-    "options": [
-     "light",
-     "high",
-     "extra_high"
-    ],
-    "default_level": "high"
-   },
-   "consumption_rate": 0.2,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "DeepSeek-V4-Flash",
-    "deepseek-v4-flash",
-    "deepseekv4flash",
-    "DeepSeek-V4-Flash-Official",
-    "deepseek-v4-flash-official",
-    "deepseekv4flashofficial"
-   ],
-   "chat": true,
-   "realm": "cn"
-  },
-  {
    "name": "DeepSeek-V4-Pro-Official",
    "multimodal": false,
    "is_default": false,
@@ -379,46 +171,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -486,34 +267,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -524,14 +284,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "DeepSeek-V4-Pro-Official",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "DeepSeek-V4-Pro-Official",
    "key": "DeepSeek-V4-Pro-Official",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -564,17 +333,14 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
@@ -582,28 +348,20 @@
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -626,11 +384,6 @@
        "discount_type": "off_peak",
        "before_consumption_rate": 0.12,
        "consumption_rate": 0.06,
-       "discount": 50
-      },
-      "member": {
-       "before_consumption_rate": 0.12,
-       "after_consumption_rate": 0.06,
        "discount": 50
       },
       "off_peak": {
@@ -695,34 +448,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -733,14 +465,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "deepseek-v4.1-flash",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "deepseek-v4.1-flash",
    "key": "deepseek-v4.1-flash",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -763,144 +504,6 @@
    "realm": "cn"
   },
   {
-   "name": "glm-5.2",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "GLM-5.2",
-   "prompt_max_tokens": 936000,
-   "context_window_size": {
-    "max": [
-     1000000
-    ],
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": 70
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": 1,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.78
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
-   },
-   "reasoning_effort_config": {
-    "support_thinking": true,
-    "options": [
-     "high",
-     "extra_high"
-    ],
-    "default_level": "high"
-   },
-   "upstream_key": "glm-5.2",
-   "key": "glm-5.2",
-   "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "solo_agent"
-   ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
-   "thinking": {
-    "supported": true,
-    "options": [
-     "high",
-     "extra_high"
-    ],
-    "default_level": "high"
-   },
-   "consumption_rate": 0.78,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "GLM-5.2",
-    "glm-5-2",
-    "glm52",
-    "glm-5.2"
-   ],
-   "chat": true,
-   "realm": "cn"
-  },
-  {
    "name": "glm-5.3",
    "multimodal": false,
    "is_default": false,
@@ -909,46 +512,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -969,46 +561,15 @@
       "rate": 0.78
      }
     },
-    "discount": {
-     "enable": true,
-     "subKey": "member_discount",
-     "data": {
-      "original_consumption_rate": 0.78,
-      "consumption_rate": 0.39,
-      "member_discount": 50,
-      "is_discount_matched": false
-     }
-    },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1019,14 +580,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "glm-5.3",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "glm-5.3",
    "key": "glm-5.3",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1057,46 +627,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1114,7 +673,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.06
+      "rate": 0.08
      }
     },
     "multimodal": {
@@ -1122,34 +681,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1160,14 +698,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "glm-5.3-flash",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "glm-5.3-flash",
    "key": "glm-5.3-flash",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1177,7 +724,7 @@
     ],
     "default_level": "high"
    },
-   "consumption_rate": 0.06,
+   "consumption_rate": 0.08,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -1198,17 +745,14 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
@@ -1216,28 +760,20 @@
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1263,34 +799,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1301,14 +816,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "glm-5.3-flashx",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "glm-5.3-flashx",
    "key": "glm-5.3-flashx",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1331,72 +855,61 @@
    "realm": "cn"
   },
   {
-   "name": "kimi-k2.8-preview",
+   "name": "glm-5.4",
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "Kimi-K2.8-Preview",
+   "display_name": "GLM-5.4",
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 200000
+    "default": 1064000
    },
-   "is_new": false,
+   "is_new": true,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
      "data": {
       "identity_list": [
-       0,
        5,
        1,
        2,
        3,
        100
       ]
-     }
+     },
+     "enable": true
     },
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.98
+      "rate": 0.78
      }
     },
     "multimodal": {
@@ -1404,34 +917,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1440,16 +932,25 @@
      "high",
      "extra_high"
     ],
-    "default_level": "extra_high"
+    "default_level": "high"
    },
-   "upstream_key": "kimi-k2.8-preview",
-   "key": "kimi-k2.8-preview",
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "glm-5.4",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "glm-5.4",
+   "key": "glm-5.4",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1457,16 +958,16 @@
      "high",
      "extra_high"
     ],
-    "default_level": "extra_high"
+    "default_level": "high"
    },
-   "consumption_rate": 0.98,
+   "consumption_rate": 0.78,
    "price": null,
    "enabled": true,
    "aliases": [
-    "Kimi-K2.8-Preview",
-    "kimi-k2-8-preview",
-    "kimik28preview",
-    "kimi-k2.8-preview"
+    "GLM-5.4",
+    "glm-5-4",
+    "glm54",
+    "glm-5.4"
    ],
    "chat": true,
    "realm": "cn"
@@ -1480,46 +981,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 200000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "chat_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1546,33 +1036,15 @@
     "reasoning": {
      "enable": true
     },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
+    "video_multimodal": {
+     "enable": true
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1581,16 +1053,25 @@
      "high",
      "extra_high"
     ],
-    "default_level": "extra_high"
+    "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "kimi-k3",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "kimi-k3",
    "key": "kimi-k3",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1598,7 +1079,7 @@
      "high",
      "extra_high"
     ],
-    "default_level": "extra_high"
+    "default_level": "high"
    },
    "consumption_rate": 1.83,
    "price": null,
@@ -1612,6 +1093,354 @@
    "realm": "cn"
   },
   {
+   "name": "kimi-k3.1-pro",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Kimi-K3.1-Pro",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": false,
+   "is_beta": false,
+   "model_type": "chat_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     },
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 1.2
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    },
+    "video_multimodal": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "kimi-k3.1-pro",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "kimi-k3.1-pro",
+   "key": "kimi-k3.1-pro",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 1.2,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Kimi-K3.1-Pro",
+    "kimi-k3-1-pro",
+    "kimik31pro",
+    "kimi-k3.1-pro"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "kimi-k3.1-pro-highspeed",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Kimi-K3.1-Pro-Highspeed",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "chat_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     },
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 1.91
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    },
+    "video_multimodal": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "kimi-k3.1-pro-highspeed",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "kimi-k3.1-pro-highspeed",
+   "key": "kimi-k3.1-pro-highspeed",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 1.91,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Kimi-K3.1-Pro-Highspeed",
+    "kimi-k3-1-pro-highspeed",
+    "kimik31prohighspeed",
+    "kimi-k3.1-pro-highspeed"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "Kuka-T",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
+   "display_name": "Kuka-T",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": false,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "activity_free": {
+     "enable": true,
+     "data": {
+      "activity_id": "Kuka-T_2026_12"
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": false
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Kuka-T",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "Kuka-T",
+   "key": "Kuka-T",
+   "groups": [
+    "solo_agent",
+    "solo_agent_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": false,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Kuka-T",
+    "kuka-t",
+    "kukat"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
    "name": "mimo-v2.6-flash",
    "multimodal": true,
    "is_default": false,
@@ -1620,46 +1449,35 @@
    "prompt_max_tokens": 917504,
    "context_window_size": {
     "max": [
-     981504
+     1045504
     ],
-    "default": 200000
+    "default": 1045504
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "chat_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/mimo-light.svg",
-    "dark": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/mimo-dark.svg"
+    "dark": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/llm-mimo-dark.svg",
+    "light": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/llm-mimo-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1686,45 +1504,36 @@
     "reasoning": {
      "enable": true
     },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 981504,
-      "max_context_list": [
-       981504
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
+    "video_multimodal": {
+     "enable": true
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 981504
+    "dev": 350000,
+    "max": 1045504
    },
    "reasoning_effort_config": {
     "support_thinking": false
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "mimo-v2.6-flash",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "mimo-v2.6-flash",
    "key": "mimo-v2.6-flash",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 981504,
+   "context_window": 1045504,
+   "context_window_max": 1045504,
    "thinking": {
     "supported": false,
     "options": [],
@@ -1751,46 +1560,35 @@
    "prompt_max_tokens": 917504,
    "context_window_size": {
     "max": [
-     981504
+     1045504
     ],
-    "default": 200000
+    "default": 1045504
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "chat_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/mimo-light.svg",
-    "dark": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/mimo-dark.svg"
+    "dark": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/llm-mimo-dark.svg",
+    "light": "https://lf-cdn.trae.ai/obj/trae-ai-sg/model/llm-mimo-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1817,45 +1615,36 @@
     "reasoning": {
      "enable": true
     },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 981504,
-      "max_context_list": [
-       981504
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
+    "video_multimodal": {
+     "enable": true
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 981504
+    "dev": 350000,
+    "max": 1045504
    },
    "reasoning_effort_config": {
     "support_thinking": false
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "mimo-v2.6-pro",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "mimo-v2.6-pro",
    "key": "mimo-v2.6-pro",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 981504,
+   "context_window": 1045504,
+   "context_window_max": 1045504,
    "thinking": {
     "supported": false,
     "options": [],
@@ -1882,46 +1671,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -1947,48 +1725,37 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
+   "reasoning_effort_config": {
+    "support_thinking": false
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "minimax-m3",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "minimax-m3",
    "key": "minimax-m3",
    "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "code_review_summary",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
-    "supported": true,
+    "supported": false,
     "options": [],
     "default_level": null
    },
@@ -2004,54 +1771,43 @@
    "realm": "cn"
   },
   {
-   "name": "qwen-3.7-plus",
+   "name": "minimax-m3.1-flash",
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "Qwen3.7-Plus",
+   "display_name": "MiniMax-M3.1-Flash",
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 200000
+    "default": 1064000
    },
    "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
+   "is_beta": false,
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -2069,7 +1825,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.25
+      "rate": 0.09
      }
     },
     "multimodal": {
@@ -2077,59 +1833,301 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
-   "upstream_key": "qwen-3.7-plus",
-   "key": "qwen-3.7-plus",
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "minimax-m3.1-flash",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "minimax-m3.1-flash",
+   "key": "minimax-m3.1-flash",
    "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
-    "options": [],
-    "default_level": null
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
    },
-   "consumption_rate": 0.25,
+   "consumption_rate": 0.09,
    "price": null,
    "enabled": true,
    "aliases": [
-    "Qwen3.7-Plus",
-    "qwen3-7-plus",
-    "qwen37plus",
-    "qwen-3.7-plus",
-    "qwen-3-7-plus"
+    "MiniMax-M3.1-Flash",
+    "minimax-m3-1-flash",
+    "minimaxm31flash",
+    "minimax-m3.1-flash"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "minimax-m4",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "MiniMax-M4",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "new_user_promo": {
+     "enable": true,
+     "data": {
+      "activity_id": "minimax_new_user_20261203",
+      "start_time_ms": 1796745600000,
+      "end_time_ms": 1797350400000,
+      "original_rate": 0.37
+     }
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "extra_high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "minimax-m4",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "minimax-m4",
+   "key": "minimax-m4",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "extra_high"
+   },
+   "consumption_rate": 0,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "MiniMax-M4",
+    "minimax-m4",
+    "minimaxm4"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "minimax-m4-highspeed",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "MiniMax-M4-Highspeed",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     },
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.75
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "extra_high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "minimax-m4-highspeed",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "minimax-m4-highspeed",
+   "key": "minimax-m4-highspeed",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "extra_high"
+   },
+   "consumption_rate": 0.75,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "MiniMax-M4-Highspeed",
+    "minimax-m4-highspeed",
+    "minimaxm4highspeed"
    ],
    "chat": true,
    "realm": "cn"
@@ -2143,46 +2141,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 200000
+    "default": 1064000
    },
    "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
+   "is_beta": false,
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -2208,34 +2195,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2246,14 +2212,20 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "qwen3.8-flash",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "qwen3.8-flash",
    "key": "qwen3.8-flash",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2284,46 +2256,35 @@
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 200000
+    "default": 1064000
    },
    "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
+   "is_beta": false,
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 200,
-    "max": 200
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -2349,34 +2310,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 200,
-      "max_turns": 200
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 200000,
-    "max": 1000000
+    "dev": 350000,
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2387,14 +2327,23 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "qwen3.8-max",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "qwen3.8-max",
    "key": "qwen3.8-max",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 200000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2417,54 +2366,160 @@
    "realm": "cn"
   },
   {
-   "name": "Doubao-Seed-2.1-Pro",
+   "name": "qwen4-max",
    "multimodal": true,
    "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"parallel_tool_calling\":false,\"use_v2_process\":true}",
-   "display_name": "Seed-2.1-Pro-0915",
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Qwen4-Max",
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 256000
+    "default": 1064000
    },
-   "is_new": false,
+   "is_new": true,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
+   "model_type": "reasoning_model",
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     },
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.69
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "qwen4-max",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "qwen4-max",
+   "key": "qwen4-max",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 0.69,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Qwen4-Max",
+    "qwen4-max",
+    "qwen4max"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "Doubao-Seed-2.1-Pro",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
+   "display_name": "Seed-2.1-Pro-0915",
+   "prompt_max_tokens": 936000,
+   "context_window_size": {
+    "max": [
+     1064000
+    ],
+    "default": 1064000
+   },
+   "is_new": false,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -2488,12 +2543,6 @@
        "before_consumption_rate": 0.8,
        "consumption_rate": 0.8,
        "discount": 100
-      },
-      "limited": {
-       "before_consumption_rate": 0.8,
-       "after_consumption_rate": 0.08,
-       "discount": 10,
-       "end_at": 1792079940
       }
      }
     },
@@ -2508,34 +2557,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 256000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
     "dev": 256000,
-    "max": 1000000
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2545,16 +2573,26 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Doubao-Seed-2.1-Pro",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "Doubao-Seed-2.1-Pro",
    "key": "Doubao-Seed-2.1-Pro",
    "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote",
+    "solo_design_lite",
+    "solo_design_remote"
    ],
-   "context_window": 256000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2581,49 +2619,40 @@
    "name": "Doubao-Seed-2.1-Turbo",
    "multimodal": true,
    "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"parallel_tool_calling\":false,\"use_v2_process\":true}",
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
    "display_name": "Seed-2.1-Turbo",
    "prompt_max_tokens": 224000,
    "context_window_size": {
-    "max": null,
+    "max": [
+     256000
+    ],
     "default": 256000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
+   "model_type": "reasoning_model",
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": null
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
-    "max": null,
-    "default": null
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -2643,10 +2672,10 @@
      "subKey": "subsidy_member_discount",
      "data": {
       "current": {
-       "discount_type": "subsidy",
+       "discount_type": "member",
        "before_consumption_rate": 0.4,
-       "consumption_rate": 0.2,
-       "discount": 50
+       "consumption_rate": 0.1,
+       "discount": 25
       },
       "member": {
        "before_consumption_rate": 0.4,
@@ -2663,7 +2692,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.2
+      "rate": 0.1
      }
     },
     "multimodal": {
@@ -2671,31 +2700,13 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 256000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
    "max_tokens": 32000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_turn": 100000,
    "context_window_tokens": {
-    "dev": 256000
+    "dev": 256000,
+    "max": 256000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2705,16 +2716,26 @@
     ],
     "default_level": "high"
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Doubao-Seed-2.1-Turbo",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "Doubao-Seed-2.1-Turbo",
    "key": "Doubao-Seed-2.1-Turbo",
    "groups": [
-    "chat_v3",
-    "builder_v3",
-    "builder",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote",
+    "solo_design_lite",
+    "solo_design_remote"
    ],
    "context_window": 256000,
-   "context_window_max": null,
+   "context_window_max": 256000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2723,7 +2744,7 @@
     ],
     "default_level": "high"
    },
-   "consumption_rate": 0.2,
+   "consumption_rate": 0.1,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -2741,22 +2762,19 @@
    "name": "Doubao-Seed-Evolving",
    "multimodal": true,
    "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"parallel_tool_calling\":false,\"use_v2_process\":true}",
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
    "display_name": "Seed-Evolving",
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 256000
+    "default": 1064000
    },
    "is_new": false,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
+   "model_type": "reasoning_model",
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
@@ -2764,28 +2782,20 @@
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
    },
    "features": {
     "access": {
@@ -2809,12 +2819,6 @@
        "before_consumption_rate": 0.8,
        "consumption_rate": 0.8,
        "discount": 100
-      },
-      "limited": {
-       "before_consumption_rate": 0.8,
-       "after_consumption_rate": 0.08,
-       "discount": 10,
-       "end_at": 1792079940
       }
      }
     },
@@ -2829,47 +2833,35 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 256000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 128000,
+   "max_turn": 100000,
    "context_window_tokens": {
     "dev": 256000,
-    "max": 1000000
+    "max": 1064000
    },
    "reasoning_effort_config": {
     "support_thinking": false
    },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Doubao-Seed-Evolving",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "Doubao-Seed-Evolving",
    "key": "Doubao-Seed-Evolving",
    "groups": [
-    "chat_v3",
-    "builder",
-    "solo_agent"
+    "solo_agent",
+    "agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
    ],
-   "context_window": 256000,
-   "context_window_max": 1000000,
+   "context_window": 1064000,
+   "context_window_max": 1064000,
    "thinking": {
     "supported": false,
     "options": [],
@@ -2894,21 +2886,18 @@
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "Step-5-Preview",
+   "display_name": "Step-5",
    "prompt_max_tokens": 936000,
    "context_window_size": {
     "max": [
-     1000000
+     1064000
     ],
-    "default": 116000
+    "default": 1064000
    },
-   "is_new": false,
+   "is_new": true,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/stepfun-dark.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/stepfun-light.svg"
@@ -2916,28 +2905,740 @@
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": 70
+    "default": 100000,
+    "max": 100000
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
     "max": 1,
-    "default": null
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.61
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1064000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "step-5-preview",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "step-5-preview",
+   "key": "step-5-preview",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1064000,
+   "context_window_max": 1064000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 0.61,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Step-5",
+    "step-5",
+    "step5",
+    "step-5-preview",
+    "step5preview"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
+   "name": "DeepSeek-V4-Flash",
+   "multimodal": false,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "DeepSeek-V4-Flash",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": true,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.2
+     }
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000,
+    "max": 200000
+   },
+   "config_name": "DeepSeek-V4-Flash",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "DeepSeek-V4-Flash",
+   "key": "DeepSeek-V4-Flash",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.2,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "DeepSeek-V4-Flash",
+    "deepseek-v4-flash",
+    "deepseekv4flash"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "DeepSeek-V4-Pro",
+   "multimodal": false,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "DeepSeek-V4-Pro",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": true,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.72
+     }
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000,
+    "max": 200000
+   },
+   "config_name": "DeepSeek-V4-Pro",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "DeepSeek-V4-Pro",
+   "key": "DeepSeek-V4-Pro",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.72,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "DeepSeek-V4-Pro",
+    "deepseek-v4-pro",
+    "deepseekv4pro"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "Doubao-Seed-2.0-Code",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
+   "display_name": "Doubao-Seed-2.0-Code",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     184000
+    ],
+    "default": 184000
+   },
+   "is_new": false,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.1
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 16000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 184000,
+    "max": 184000
+   },
+   "enable_browser_tools": true,
+   "config_name": "Doubao-Seed-2.0-Code",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "Doubao-Seed-2.0-Code",
+   "key": "Doubao-Seed-2.0-Code",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 184000,
+   "context_window_max": 184000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.1,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Doubao-Seed-2.0-Code",
+    "doubao-seed-2-0-code",
+    "doubaoseed20code"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "glm-5",
+   "multimodal": false,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "GLM-5",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": false,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.7
+     }
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000,
+    "max": 200000
+   },
+   "config_name": "glm-5",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "glm-5",
+   "key": "glm-5",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.7,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "GLM-5",
+    "glm-5",
+    "glm5"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "glm-5.1",
+   "multimodal": false,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "GLM-5.1",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": true,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.83
+     }
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000,
+    "max": 200000
+   },
+   "config_name": "glm-5.1",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "glm-5.1",
+   "key": "glm-5.1",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.83,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "GLM-5.1",
+    "glm-5-1",
+    "glm51",
+    "glm-5.1"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "glm-5v-turbo",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "GLM-5V-Turbo",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": true,
+   "is_beta": true,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [
+    "Beta"
+   ],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "beta": {
+     "enable": true
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.51
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000,
+    "max": 200000
+   },
+   "enable_browser_use_agent": true,
+   "config_name": "glm-5v-turbo",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "glm-5v-turbo",
+   "key": "glm-5v-turbo",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.51,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "GLM-5V-Turbo",
+    "glm-5v-turbo",
+    "glm5vturbo"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "kimi-k2.5",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Kimi-K2.5",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": false,
+   "is_beta": false,
+   "model_type": "chat_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -2963,895 +3664,38 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": 1000000,
-      "max_context_list": [
-       1000000
-      ],
-      "dev_turns": 70,
-      "max_turns": 70
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 64000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 32000,
+   "max_turn": 200,
    "context_window_tokens": {
-    "dev": 116000,
-    "max": 1000000
+    "dev": 200000,
+    "max": 200000
    },
-   "reasoning_effort_config": {
-    "support_thinking": true,
-    "options": [
-     "light",
-     "high"
-    ],
-    "default_level": "high"
-   },
-   "upstream_key": "step-5-preview",
-   "key": "step-5-preview",
+   "enable_browser_use_agent": true,
+   "config_name": "kimi-k2.5",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "kimi-k2.5",
+   "key": "kimi-k2.5",
    "groups": [
-    "chat_v3",
-    "solo_agent"
+    "solo_coder"
    ],
-   "context_window": 116000,
-   "context_window_max": 1000000,
+   "context_window": 200000,
+   "context_window_max": 200000,
    "thinking": {
     "supported": true,
-    "options": [
-     "light",
-     "high"
-    ],
-    "default_level": "high"
+    "options": [],
+    "default_level": null
    },
    "consumption_rate": 0.48,
    "price": null,
    "enabled": true,
    "aliases": [
-    "Step-5-Preview",
-    "step-5-preview",
-    "step5preview"
-   ],
-   "chat": true,
-   "realm": "cn"
-  },
-  {
-   "name": "deepseek-V3.1",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "DeepSeek-V3.1-Terminus",
-   "prompt_max_tokens": 128000,
-   "context_window_size": {
-    "max": null,
-    "default": 136192
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 35,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.5
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 136192,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 35,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 8192,
-   "max_turn": 35,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 136192
-   },
-   "upstream_key": "deepseek-V3.1",
-   "key": "deepseek-V3.1",
-   "groups": [
-    "code_reviewer"
-   ],
-   "context_window": 136192,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.5,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "DeepSeek-V3.1-Terminus",
-    "deepseek-v3-1-terminus",
-    "deepseekv31terminus",
-    "deepseek-V3.1",
-    "deepseek-v3-1",
-    "deepseekv31"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "code-review-judge",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "DeepSeek-V3.1-Terminus",
-   "prompt_max_tokens": 96000,
-   "context_window_size": {
-    "max": null,
-    "default": 112000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": null,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 1,
-    "info": null
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "cost": {
-     "enable": true,
-     "data": {
-      "manual_usage": 1
-     }
-    },
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 112000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 112000
-   },
-   "upstream_key": "code-review-judge",
-   "key": "code-review-judge",
-   "groups": [
-    "code_reviewer"
-   ],
-   "context_window": 112000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": null,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "DeepSeek-V3.1-Terminus",
-    "deepseek-v3-1-terminus",
-    "deepseekv31terminus",
-    "code-review-judge",
-    "codereviewjudge"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "glm-4.7",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "GLM-4.7",
-   "prompt_max_tokens": 100000,
-   "context_window_size": {
-    "max": null,
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/glm-v3-dark.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.38
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000
-   },
-   "upstream_key": "glm-4.7",
-   "key": "glm-4.7",
-   "groups": [
-    "code_review_summary"
-   ],
-   "context_window": 116000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.38,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "GLM-4.7",
-    "glm-4-7",
-    "glm47",
-    "glm-4.7"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "refactor_scoper",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "glm-4.7",
-   "prompt_max_tokens": 100000,
-   "context_window_size": {
-    "max": null,
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": null,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.38
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000
-   },
-   "upstream_key": "refactor_scoper",
-   "key": "refactor_scoper",
-   "groups": [
-    "refactor"
-   ],
-   "context_window": 116000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.38,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "glm-4.7",
-    "glm-4-7",
-    "glm47",
-    "refactor_scoper",
-    "refactor-scoper",
-    "refactorscoper"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "refactor_finder",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "glm-4.7",
-   "prompt_max_tokens": 100000,
-   "context_window_size": {
-    "max": null,
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": null,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.38
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000
-   },
-   "upstream_key": "refactor_finder",
-   "key": "refactor_finder",
-   "groups": [
-    "refactor"
-   ],
-   "context_window": 116000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.38,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "glm-4.7",
-    "glm-4-7",
-    "glm47",
-    "refactor_finder",
-    "refactor-finder",
-    "refactorfinder"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "refactor_planner",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "glm-4.7",
-   "prompt_max_tokens": 100000,
-   "context_window_size": {
-    "max": null,
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": null,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.38
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000
-   },
-   "upstream_key": "refactor_planner",
-   "key": "refactor_planner",
-   "groups": [
-    "refactor"
-   ],
-   "context_window": 116000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.38,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "glm-4.7",
-    "glm-4-7",
-    "glm47",
-    "refactor_planner",
-    "refactor-planner",
-    "refactorplanner"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
-   "name": "refactor_incrementer",
-   "multimodal": false,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "glm-4.7",
-   "prompt_max_tokens": 100000,
-   "context_window_size": {
-    "max": null,
-    "default": 116000
-   },
-   "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
-   "model_type": "reasoning_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": null,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 70,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.38
-     }
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 116000
-   },
-   "upstream_key": "refactor_incrementer",
-   "key": "refactor_incrementer",
-   "groups": [
-    "refactor"
-   ],
-   "context_window": 116000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.38,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "glm-4.7",
-    "glm-4-7",
-    "glm47",
-    "refactor_incrementer",
-    "refactor-incrementer",
-    "refactorincrementer"
+    "Kimi-K2.5",
+    "kimi-k2-5",
+    "kimik25",
+    "kimi-k2.5"
    ],
    "chat": false,
    "realm": "cn"
@@ -3862,47 +3706,38 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Kimi-K2.6",
-   "prompt_max_tokens": 100000,
+   "prompt_max_tokens": 168000,
    "context_window_size": {
-    "max": null,
-    "default": 116000
+    "max": [
+     200000
+    ],
+    "default": 200000
    },
-   "is_new": false,
+   "is_new": true,
    "is_beta": false,
-   "core_memory_enable_type": "Disable",
    "model_type": "chat_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg",
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg"
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
    "max_mode": true,
-   "is_dollar_max": null,
-   "is_max_default": null,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": null
+    "default": 200,
+    "max": 200
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
-    "max": null,
-    "default": null
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -3928,42 +3763,25 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "video_multimodal": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 32000,
+   "max_turn": 200,
    "context_window_tokens": {
-    "dev": 116000
+    "dev": 200000,
+    "max": 200000
    },
+   "enable_browser_use_agent": true,
+   "config_name": "kimi-k2.6",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "kimi-k2.6",
    "key": "kimi-k2.6",
    "groups": [
-    "builder_v3"
+    "solo_coder"
    ],
-   "context_window": 116000,
-   "context_window_max": null,
+   "context_window": 200000,
+   "context_window_max": 200000,
    "thinking": {
     "supported": true,
     "options": [],
@@ -3982,178 +3800,45 @@
    "realm": "cn"
   },
   {
-   "name": "kimi-k2.7-code",
-   "multimodal": true,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "Kimi-K2.7-Code",
-   "prompt_max_tokens": 168000,
-   "context_window_size": {
-    "max": null,
-    "default": 200000
-   },
-   "is_new": false,
-   "is_beta": false,
-   "core_memory_enable_type": "Disable",
-   "model_type": "chat_model",
-   "builder": null,
-   "is_preset": true,
-   "provider": null,
-   "icon": {
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "tob_commercial_info": null,
-   "max_turns": {
-    "default": 200,
-    "max": null
-   },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
-   "saas_usage": {
-    "max": null,
-    "default": null
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.83
-     }
-    },
-    "multimodal": {
-     "enable": true
-    },
-    "reasoning": {
-     "enable": true
-    },
-    "video_multimodal": {
-     "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 200000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 200,
-      "max_turns": null
-     }
-    }
-   },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 32000,
-   "max_turn": 200,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
-   "context_window_tokens": {
-    "dev": 200000
-   },
-   "upstream_key": "kimi-k2.7-code",
-   "key": "kimi-k2.7-code",
-   "groups": [
-    "builder_v3",
-    "builder"
-   ],
-   "context_window": 200000,
-   "context_window_max": null,
-   "thinking": {
-    "supported": true,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0.83,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "Kimi-K2.7-Code",
-    "kimi-k2-7-code",
-    "kimik27code",
-    "kimi-k2.7-code"
-   ],
-   "chat": false,
-   "realm": "cn"
-  },
-  {
    "name": "minimax-m2.7",
    "multimodal": false,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiniMax-M2.7",
-   "prompt_max_tokens": 100000,
+   "prompt_max_tokens": 168000,
    "context_window_size": {
-    "max": null,
-    "default": 116000
+    "max": [
+     200000
+    ],
+    "default": 200000
    },
    "is_new": false,
-   "is_beta": false,
-   "core_memory_enable_type": "Disable",
+   "is_beta": true,
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-dark.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/minimax-light.svg"
    },
    "status": true,
    "fee_model_level": 2,
-   "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
+   "max_mode": true,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": null
+    "default": 200,
+    "max": 200
    },
-   "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
+   "tags": [
+    "Beta"
+   ],
    "saas_usage": {
-    "max": null,
-    "default": null
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -4167,6 +3852,9 @@
        100
       ]
      }
+    },
+    "beta": {
+     "enable": true
     },
     "consumption_rate": {
      "enable": true,
@@ -4176,39 +3864,24 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 32000,
+   "max_turn": 200,
    "context_window_tokens": {
-    "dev": 116000
+    "dev": 200000,
+    "max": 200000
    },
+   "config_name": "minimax-m2.7",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "minimax-m2.7",
    "key": "minimax-m2.7",
    "groups": [
-    "builder_v3"
+    "solo_coder"
    ],
-   "context_window": 116000,
-   "context_window_max": null,
+   "context_window": 200000,
+   "context_window_max": 200000,
    "thinking": {
     "supported": true,
     "options": [],
@@ -4227,52 +3900,43 @@
    "realm": "cn"
   },
   {
-   "name": "qwen-3.6-plus",
+   "name": "qwen-3.5",
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
-   "display_name": "Qwen3.6-Plus",
-   "prompt_max_tokens": 100000,
+   "display_name": "Qwen3.5-Plus",
+   "prompt_max_tokens": 168000,
    "context_window_size": {
-    "max": null,
-    "default": 116000
+    "max": [
+     200000
+    ],
+    "default": 200000
    },
    "is_new": false,
-   "is_beta": null,
-   "core_memory_enable_type": "Disable",
+   "is_beta": false,
    "model_type": "reasoning_model",
-   "builder": null,
    "is_preset": true,
-   "provider": null,
    "icon": {
     "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
     "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
    },
    "status": true,
    "fee_model_level": 2,
-   "max_mode": false,
-   "is_dollar_max": null,
-   "is_max_default": null,
+   "max_mode": true,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
     "manual_usage": 0,
     "info": ""
    },
-   "tob_commercial_info": null,
    "max_turns": {
-    "default": 70,
-    "max": null
+    "default": 200,
+    "max": 200
    },
    "tags": [],
-   "region": null,
-   "thinking_enable": null,
-   "temperature": null,
-   "top_p": null,
-   "top_k": null,
    "saas_usage": {
-    "max": null,
-    "default": null
+    "max": 1,
+    "default": 1
    },
    "features": {
     "access": {
@@ -4298,39 +3962,122 @@
     },
     "reasoning": {
      "enable": true
-    },
-    "context_windows": {
-     "enable": true,
-     "data": {
-      "dev_context": 116000,
-      "max_context": null,
-      "max_context_list": null,
-      "dev_turns": 70,
-      "max_turns": null
-     }
     }
    },
-   "feedback_group_link": null,
-   "is_internal_usage_limit": null,
-   "is_l4_repo_restricted": null,
-   "hot_info": null,
-   "max_tokens": 16000,
-   "max_turn": 70,
-   "custom_model_type": null,
-   "enable_show_widget": null,
-   "enable_todo_thought_extract": null,
-   "todo_thought_extract_threshold": null,
-   "reasoning_effort_options": null,
+   "max_tokens": 32000,
+   "max_turn": 200,
    "context_window_tokens": {
-    "dev": 116000
+    "dev": 200000
    },
+   "config_name": "qwen-3.5",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "qwen-3.5",
+   "key": "qwen-3.5",
+   "groups": [
+    "solo_coder"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.26,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Qwen3.5-Plus",
+    "qwen3-5-plus",
+    "qwen35plus",
+    "qwen-3.5",
+    "qwen-3-5",
+    "qwen35"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "qwen-3.6-plus",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Qwen3.6-Plus",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.26
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000
+   },
+   "config_name": "qwen-3.6-plus",
+   "provider": "",
+   "use_remote_service": true,
    "upstream_key": "qwen-3.6-plus",
    "key": "qwen-3.6-plus",
    "groups": [
-    "builder_v3"
+    "solo_coder"
    ],
-   "context_window": 116000,
-   "context_window_max": null,
+   "context_window": 200000,
+   "context_window_max": 200000,
    "thinking": {
     "supported": true,
     "options": [],
@@ -4345,6 +4092,103 @@
     "qwen36plus",
     "qwen-3.6-plus",
     "qwen-3-6-plus"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "qwen-3.7-plus",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Qwen3.7-Plus",
+   "prompt_max_tokens": 168000,
+   "context_window_size": {
+    "max": [
+     200000
+    ],
+    "default": 200000
+   },
+   "is_new": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/qwen_light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": false,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 200,
+    "max": 200
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.25
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 32000,
+   "max_turn": 200,
+   "context_window_tokens": {
+    "dev": 200000
+   },
+   "config_name": "qwen-3.7-plus",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "qwen-3.7-plus",
+   "key": "qwen-3.7-plus",
+   "groups": [
+    "agent"
+   ],
+   "context_window": 200000,
+   "context_window_max": 200000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.25,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Qwen3.7-Plus",
+    "qwen3-7-plus",
+    "qwen37plus",
+    "qwen-3.7-plus",
+    "qwen-3-7-plus"
    ],
    "chat": false,
    "realm": "cn"

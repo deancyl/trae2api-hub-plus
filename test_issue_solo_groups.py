@@ -86,16 +86,16 @@ class _TransportFixture:
 
 class SoloTransport(_TransportFixture, unittest.TestCase):
     def test_catalog_groups_and_all_work_models(self):
-        self.assertEqual(P.SOLO_AGENT_ONLY, {SEED, QWEN})
+        self.assertEqual(P.SOLO_AGENT_ONLY, {SEED, "Kuka-T", QWEN})
         canonical = set(P.SOLO_MODEL_ALIASES.values())
         cn_agent_keys = {m["key"] for m in P.trae_catalog.all_models("cn")
                          if "solo_agent" in m.get("groups", ())}
-        self.assertEqual(len(canonical), 20)
+        self.assertEqual(len(canonical), 24)
         self.assertEqual(canonical, cn_agent_keys)
         for key in canonical:
             with self.subTest(key=key):
                 self.assertIn(key, P.SOLO_AGENT_MODELS)
-                self.assertEqual(P.solo_function_for(key), AGENT if key in {SEED, QWEN} else WORK)
+                self.assertEqual(P.solo_function_for(key), AGENT if key in {SEED, "Kuka-T", QWEN} else WORK)
         for alias, key in CASES:
             with self.subTest(alias=alias):
                 self.assertEqual(P._solo_agent_only_key(alias), key)
@@ -518,6 +518,132 @@ class SoloResponses(unittest.TestCase):
         self.assertEqual(self.post(input=[])[0], 400)
         self.assertEqual(self.post(input=[{"type": "function_call_output", "call_id": "missing", "output": "x"}])[0], 400)
         self.assertEqual(self.http.requests, [])
+
+
+class SoloProtocolAlignmentTests(unittest.TestCase):
+    def test_solo_headers_strip_third_party_ua_and_use_cn_meta(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=0):
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return mock.MagicMock()
+
+        with mock.patch.object(P.urllib.request, "urlopen", side_effect=fake_urlopen):
+            P._open_solo_chat(ACCOUNT, b"{}", 15)
+        ua = captured["headers"].get("user-agent", "")
+        self.assertNotIn("antigravity-cockpit-tools", ua)
+        self.assertTrue(ua.startswith("Trae CN/"), ua)
+        self.assertNotEqual(captured["headers"].get("x-ide-version"), "0.1.61")
+
+    def test_deterministic_solo_session_id_for_session_key(self):
+        b1 = P._solo_body({"messages": MESSAGES}, "minimax-m4", session_key=("k1", "conv-1"))
+        b2 = P._solo_body({"messages": MESSAGES}, "minimax-m4", session_key=("k1", "conv-1"))
+        b3 = P._solo_body({"messages": MESSAGES}, "minimax-m4", session_key=("k1", "conv-2"))
+        self.assertEqual(b1["session_id"], b2["session_id"])
+        self.assertNotEqual(b1["session_id"], b3["session_id"])
+
+    def test_bridge_mode_env_flags(self):
+        with mock.patch.dict(os.environ, {"TRAE_BRIDGE_MODE": "aha"}, clear=False):
+            self.assertEqual(P.Handler._bridge_mode(), "aha")
+        with mock.patch.dict(os.environ, {"TRAE_BRIDGE_MODE": "auto"}, clear=False):
+            self.assertEqual(P.Handler._bridge_mode(), "auto")
+        with mock.patch.dict(os.environ, {"TRAE_BRIDGE_MODE": "", "TRAE_AGENT_UI_FALLBACK": "1"}, clear=False):
+            self.assertEqual(P.Handler._bridge_mode(), "aha")
+        with mock.patch.dict(os.environ, {"TRAE_BRIDGE_MODE": "", "TRAE_AGENT_UI_FALLBACK": "0"}, clear=False):
+            self.assertEqual(P.Handler._bridge_mode(), "")
+
+    def test_v112_lazy_credit_calibration_and_model_rates(self):
+        self.assertEqual(P.VERSION, "1.12.4")
+        entry = P.model_entry("MiniMax-M4", {"consumption_rate": 0, "context_window": 1064000, "max_tokens": 128000, "multimodal": True}, realm="cn")
+        entry["available"] = True
+        self.assertEqual(entry.get("consumption_rate"), 0.0)
+        self.assertEqual(entry.get("rate_label"), "0x 免费")
+        self.assertEqual(entry.get("price_factor"), 0.0)
+
+        import trae_agents
+        cat_json = json.loads(trae_agents.build_codex_desktop_catalog([entry]))
+        self.assertEqual(len(cat_json["models"]), 1)
+        self.assertEqual(cat_json["models"][0]["display_name"], "MiniMax-M4 [0x 免费]")
+        self.assertEqual(cat_json["models"][0]["apply_patch_tool_type"], "freeform")
+
+        fake_acc = mock.MagicMock(uid="u-lazy-1", usage_updated_at=P.time.time())
+        fake_pool = mock.MagicMock()
+        fake_pool.get.return_value = fake_acc
+        with mock.patch.object(P, "POOL", fake_pool), \
+             mock.patch.object(P, "account_fetch_credits") as m_fetch:
+            P._schedule_credit_refresh(fake_acc, min_interval_sec=1800)
+            m_fetch.assert_not_called()
+
+    def test_v1122_tray_and_vbs_invariants(self):
+        root = os.path.dirname(os.path.abspath(__file__))
+        tray_cs = os.path.join(root, "tools", "tray", "Trae2APIHubTray.cs")
+        self.assertTrue(os.path.exists(tray_cs))
+        with open(tray_cs, "r", encoding="utf-8") as f:
+            cs_src = f.read()
+        self.assertIn("CreateParams", cs_src)
+        self.assertIn("WS_EX_TOOLWINDOW", cs_src)
+        self.assertIn("WS_EX_NOACTIVATE", cs_src)
+        self.assertIn("TaskbarCreated", cs_src)
+        self.assertIn("SetVisibleCore", cs_src)
+        self.assertNotIn("ShowInTaskbar = false", cs_src)
+
+        for vbs_name in ("launch-gui.vbs", "launch-silent.vbs"):
+            vbs_path = os.path.join(root, vbs_name)
+            with open(vbs_path, "rb") as fb:
+                raw = fb.read()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"{vbs_name} must not have UTF-8 BOM")
+            self.assertTrue(all(b < 128 for b in raw), f"{vbs_name} must be pure ASCII")
+            if vbs_name == "launch-gui.vbs":
+                self.assertIn(b"--disable-extensions", raw)
+
+        ui_agent_js = os.path.join(root, "tools", "trae_ui_agent.mjs")
+        with open(ui_agent_js, "r", encoding="utf-8") as fj:
+            self.assertIn("no_editor_in_trae_ui", fj.read())
+
+    def test_v1124_real_identity_envelope_and_dual_track_routing(self):
+        import trae_fingerprint as fp
+        import trae_agents
+
+        # 1. Zero-hardcoded ahaIpc envelope structure
+        fake_ident = {
+            "user_id": "10001",
+            "token": "tok-test",
+            "name": "tester",
+            "email": "",
+            "scope": "marscode",
+            "login_scope": "trae",
+            "is_internal": False,
+            "uid_fusion_info": {"business_uid": "10001", "business_status": 3},
+            "device_id": "20002",
+            "machine_id": "mach-30003",
+            "app_version": "3.4.36",
+            "vscode_version": "1.107.1",
+            "workspace_folder": r"d:\workspace\demo",
+            "workspace_id": "ws-demo-id",
+            "entitlement_identity": 5,
+            "entitlement_identity_str": "Lite",
+        }
+        env = fp.build_aha_envelope(fake_ident, "lite", "agent_ready", {})
+        params = env["params"][0]["params"]
+        self.assertEqual(params["service"], "lite")
+        self.assertEqual(params["method"], "agent_ready")
+        self.assertEqual(params["user_info"]["user_id"], "10001")
+        self.assertEqual(params["user_info"]["uid_fusion_info"]["business_uid"], "10001")
+        self.assertEqual(params["common_params"]["device_id"], "20002")
+        self.assertEqual(params["client_info"]["workspace_id"], "ws-demo-id")
+
+        # 2. 24-char hex deterministic SOLO session_id
+        s1 = P._solo_session_id({}, session_key=("u1", "codex-task-1"))
+        s2 = P._solo_session_id({}, session_key=("u1", "codex-task-1"))
+        self.assertEqual(s1, s2)
+        self.assertEqual(len(s1), 24)
+        self.assertTrue(all(c in "0123456789abcdef" for c in s1))
+
+        # 3. Codex Catalog marks Kuka-T as pure-chat / 9335 only
+        cat = json.loads(trae_agents.build_codex_desktop_catalog([
+            {"id": "Kuka-T", "consumption_rate": 0, "available": True},
+        ]))
+        self.assertIn("仅纯对话/9335", cat["models"][0]["display_name"])
 
 
 class QuietHandler(P.Handler):

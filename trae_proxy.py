@@ -88,43 +88,44 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.11.0"
+VERSION = "1.12.4"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
-    "DeepSeek-V4-Flash": "DeepSeek-V4-Flash-Official",
     "DeepSeek-V4-Pro": "DeepSeek-V4-Pro-Official",
     "DeepSeek-V4.1-Flash": "deepseek-v4.1-flash",
-    "GLM-5.2": "glm-5.2", "GLM-5.3": "glm-5.3",
+    "GLM-5.3": "glm-5.3",
     "GLM-5.3-Flash": "glm-5.3-flash", "GLM-5.3-FlashX": "glm-5.3-flashx",
-    "Kimi-K2.8-Preview": "kimi-k2.8-preview", "Kimi-K3": "kimi-k3",
+    "GLM-5.4": "glm-5.4",
+    "Kimi-K3": "kimi-k3",
+    "Kimi-K3.1-Pro": "kimi-k3.1-pro",
+    "Kimi-K3.1-Pro-Highspeed": "kimi-k3.1-pro-highspeed",
+    "Kuka-T": "Kuka-T",
     "MiMo-V2.6-Flash": "mimo-v2.6-flash", "MiMo-V2.6-Pro": "mimo-v2.6-pro",
-    "MiniMax-M3": "minimax-m3", "Qwen3.7-Plus": "qwen-3.7-plus",
+    "MiniMax-M3": "minimax-m3",
+    "MiniMax-M3.1-Flash": "minimax-m3.1-flash",
+    "MiniMax-M4": "minimax-m4",
+    "MiniMax-M4-Highspeed": "minimax-m4-highspeed",
     "Qwen3.8-Flash": "qwen3.8-flash", "Qwen3.8-Max": "qwen3.8-max",
+    "Qwen4-Max": "qwen4-max",
     "Seed-2.1-Pro-0915": "Doubao-Seed-2.1-Pro",
     "Seed-2.1-Turbo": "Doubao-Seed-2.1-Turbo",
     "Seed-Evolving": "Doubao-Seed-Evolving",
+    "Step-5": "step-5-preview",
     "Step-5-Preview": "step-5-preview",
 }
-SOLO_AGENT_MODELS = {
-    "Doubao-Seed-Code", "DeepSeek-V4-Flash-Official", "DeepSeek-V4-Pro-Official",
-    "deepseek-v4.1-flash", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
-    "kimi-k2.8-preview", "kimi-k3", "mimo-v2.6-flash", "mimo-v2.6-pro",
-    "minimax-m3", "qwen-3.7-plus", "qwen3.8-flash", "qwen3.8-max",
-    "Doubao-Seed-2.1-Pro", "Doubao-Seed-2.1-Turbo", "Doubao-Seed-Evolving",
-    "step-5-preview",
-} | set(SOLO_MODEL_ALIASES)
+SOLO_AGENT_MODELS = set(SOLO_MODEL_ALIASES.values()) | set(SOLO_MODEL_ALIASES)
 
 # 上游 llm_utils_chat 按 function 分组，两组的模型集合不通用：
-#   · solo_work_remote  18 个
-#   · solo_agent_remote 20 个（多出 Doubao-Seed-Code / qwen3.8-flash）
+#   · solo_work_remote  21 个
+#   · solo_agent_remote 24 个（多出 Doubao-Seed-Code / Kuka-T / qwen3.8-flash）
 # 把只在 agent 组的模型发给 solo_work_lite，上游不会回 "model not found"，
 # 而是回 4001 "the param is invalid"，很容易被误判成 max_tokens / messages 的问题。
 # 清单来源：
 #   GET /api/remote/v1/models?functions=solo_agent_remote,solo_work_remote,solo_design_remote
-# 实测（2026-11-20）：Seed-Code 在 solo_agent_lite / solo_agent_remote 都能跑，
-# qwen3.8-flash 只有 solo_agent_remote 能跑，所以统一用 remote。
-SOLO_AGENT_ONLY = {"Doubao-Seed-Code", "qwen3.8-flash"}
+# 实测：Seed-Code 在 solo_agent_lite / solo_agent_remote 都能跑，
+# qwen3.8-flash / Kuka-T 仅在 solo_agent_remote，所以统一用 remote。
+SOLO_AGENT_ONLY = {"Doubao-Seed-Code", "Kuka-T", "qwen3.8-flash"}
 
 
 def _solo_agent_only_key(model):
@@ -150,6 +151,36 @@ def solo_function_for(model):
     """Select the SOLO function for a canonical upstream model key."""
     return "solo_agent_remote" if model in SOLO_AGENT_ONLY else "solo_work_lite"
 
+
+def _sync_dynamic_solo_models():
+    """Merge runtime CN catalog SOLO models into SOLO routing tables."""
+    try:
+        rows = trae_catalog.all_models("cn") or []
+    except Exception:
+        return 0
+    added = 0
+    for m in rows:
+        if not isinstance(m, dict):
+            continue
+        groups = set(m.get("groups") or ())
+        if not (groups & {"solo_agent", "solo_agent_remote", "solo_work_lite", "solo_work_remote"}):
+            continue
+        key = str(m.get("upstream_key") or m.get("key") or m.get("name") or "").strip()
+        if not key:
+            continue
+        dname = str(m.get("display_name") or key).strip()
+        if dname not in SOLO_MODEL_ALIASES:
+            SOLO_MODEL_ALIASES[dname] = key
+            added += 1
+        SOLO_AGENT_MODELS.add(key)
+        SOLO_AGENT_MODELS.add(dname)
+        in_work = "solo_work_lite" in groups or "solo_work_remote" in groups
+        if "solo_agent_remote" in groups and not in_work:
+            SOLO_AGENT_ONLY.add(key)
+    return added
+
+
+_sync_dynamic_solo_models()
 
 CURRENT_REALM = os.environ.get("TRAE_PROXY_DEFAULT_REALM", "cn")
 
@@ -1107,6 +1138,10 @@ def record_usage(model, usage, stream=None, elapsed_ms=None, ttft_ms=None,
     try:
         if account and POOL is not None and hasattr(POOL, "note_usage"):
             POOL.note_usage(account)
+        if account:
+            _cal_iv = _credit_calibrate_interval()
+            if _cal_iv > 0:
+                _schedule_credit_refresh(account, min_interval_sec=_cal_iv)
     except Exception:
         pass
     try:
@@ -1765,6 +1800,52 @@ def account_fetch_credits(account):
             "entitlement": account.entitlement,
             "updated_at": account.usage_updated_at,
             "errors": errors}
+
+
+_CREDIT_REFRESH_LOCK = threading.Lock()
+_CREDIT_REFRESH_AT = {}
+
+
+def _credit_calibrate_interval():
+    raw = str(os.environ.get("TRAE_CREDIT_CALIBRATE_INTERVAL") or "1800").strip()
+    try:
+        val = int(raw)
+        return max(0, val)
+    except ValueError:
+        return 1800
+
+
+def _schedule_credit_refresh(uid_or_account, min_interval_sec=0):
+    """Asynchronously refresh credits/check-in with active-only lazy calibration."""
+    if not uid_or_account or POOL is None:
+        return
+    uid = uid_or_account.get("uid") if isinstance(uid_or_account, dict) else getattr(uid_or_account, "uid", uid_or_account)
+    uid = str(uid or "").strip()
+    if not uid:
+        return
+    now = time.time()
+    acc = POOL.get(uid)
+    if acc is None:
+        return
+    if min_interval_sec > 0:
+        last_updated = float(getattr(acc, "usage_updated_at", 0) or 0)
+        if last_updated > 0 and (now - last_updated) < min_interval_sec:
+            return
+    with _CREDIT_REFRESH_LOCK:
+        last_sched = float(_CREDIT_REFRESH_AT.get(uid) or 0)
+        if (now - last_sched) < max(15.0, float(min_interval_sec or 0)):
+            return
+        _CREDIT_REFRESH_AT[uid] = now
+
+    def _run():
+        try:
+            target = POOL.get(uid)
+            if target is not None:
+                account_fetch_credits(target)
+        except Exception as exc:
+            log("async credit refresh failed for %s: %s" % (uid, exc), level="WARN", tag="accounts")
+
+    threading.Thread(target=_run, daemon=True, name="credit-refresh").start()
 
 
 
@@ -3688,8 +3769,25 @@ def model_entry(mid, meta, realm=None):
     if (meta.get("reasoning") or {}).get("defaultEffort") \
             and "reasoning_default_effort" not in item:
         item["reasoning_default_effort"] = meta["reasoning"]["defaultEffort"]
-    # ---- 计费：峰谷价（官方 promotion） ----
+    # ---- 计费：峰谷价（官方 promotion + consumption_rate） ----
     price_now = meta.get("price_factor")
+    cr = meta.get("consumption_rate")
+    feats = meta.get("features") if isinstance(meta.get("features"), dict) else {}
+    if cr is None:
+        cr = ((feats.get("consumption_rate") or {}).get("data") or {}).get("rate")
+    if cr is not None:
+        try:
+            cr_val = float(cr)
+            item["consumption_rate"] = cr_val
+            item["rate_label"] = "0x 免费" if cr_val == 0 else (f"{cr_val:.4f}".rstrip("0").rstrip(".") + "x")
+        except (TypeError, ValueError):
+            cr_val = None
+    else:
+        cr_val = None
+    disc_data = (feats.get("activity_discount") or {}).get("data") or {}
+    cur_disc = disc_data.get("current") if isinstance(disc_data.get("current"), dict) else {}
+    if price_now is None and cr_val is not None:
+        price_now = cr_val
     promo = meta.get("promotion") if isinstance(meta.get("promotion"), dict) else {}
     if price_now is not None:
         item["price_factor"] = price_now
@@ -3698,6 +3796,8 @@ def model_entry(mid, meta, realm=None):
         peak = promo.get("before_promotion_price_factor")
     elif meta.get("original_price_factor") is not None:
         peak = meta.get("original_price_factor")
+    elif cur_disc.get("before_consumption_rate") is not None:
+        peak = cur_disc.get("before_consumption_rate")
     if peak is not None:
         item["price_factor_peak"] = peak
     # 低谷价 = 峰值 × 折扣（官方 promotion 的定义，与快照抓取时刻无关）。
@@ -6268,7 +6368,16 @@ def _solo_tool_calls(slots):
     return out
 
 
-def _solo_body(payload, model):
+def _solo_session_id(payload, session_key=None):
+    explicit = str((payload or {}).get("session_id") or "").strip()
+    if explicit:
+        return explicit
+    if session_key:
+        return uuid.uuid5(uuid.NAMESPACE_DNS, "trae-solo:" + repr(session_key)).hex[:24]
+    return uuid.uuid4().hex[:24]
+
+
+def _solo_body(payload, model, session_key=None):
     messages = _solo_messages(payload)
     if not messages:
         raise SoloRequestError("messages must not be empty")
@@ -6276,6 +6385,7 @@ def _solo_body(payload, model):
         max_tokens = int(payload.get("max_tokens") or 1000000)
     except (ValueError, TypeError, OverflowError):
         raise SoloRequestError("SOLO max_tokens must be an integer") from None
+    session_id = _solo_session_id(payload, session_key=session_key)
     body = {
         "messages": messages,
         "function": solo_function_for(model),
@@ -6283,11 +6393,85 @@ def _solo_body(payload, model):
         "config_name": model,
         "model": model,
         "max_tokens": max_tokens,
+        "session_id": session_id,
     }
     tools = _solo_tools(payload)
     if tools:
         body["tools"] = tools
     return body
+
+
+_TRAE_CN_META_CACHE = None
+
+
+def _detect_trae_cn_client_meta():
+    """Read installed Trae CN version/build metadata (env override -> product.json -> fallback)."""
+    global _TRAE_CN_META_CACHE
+    if _TRAE_CN_META_CACHE is not None and not any(
+        os.environ.get(k) for k in ("TRAE_CN_IDE_VERSION", "TRAE_CN_VERSION_CODE", "TRAE_CN_USER_AGENT")
+    ):
+        return dict(_TRAE_CN_META_CACHE)
+    ide_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
+    ver_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
+    ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
+    if not (ide_ver and ver_code):
+        candidates = []
+        local_app = os.environ.get("LOCALAPPDATA") or ""
+        if local_app:
+            candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
+        for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
+            if pf:
+                candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
+        for path in candidates:
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8-sig") as f:
+                        prod = json.load(f)
+                    if not ide_ver and prod.get("appVersion"):
+                        ide_ver = str(prod["appVersion"]).strip()
+                    if not ver_code and prod.get("date"):
+                        digits = "".join(ch for ch in str(prod["date"])[:10] if ch.isdigit())
+                        if len(digits) == 8:
+                            ver_code = digits
+                    if ide_ver:
+                        break
+                except Exception:
+                    pass
+    if not ide_ver:
+        ide_ver = "3.4.36"
+    if not ver_code:
+        ver_code = "20260820"
+    if not ua:
+        ua = "Trae CN/%s" % ide_ver
+    meta = {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
+    if not any(os.environ.get(k) for k in ("TRAE_CN_IDE_VERSION", "TRAE_CN_VERSION_CODE", "TRAE_CN_USER_AGENT")):
+        _TRAE_CN_META_CACHE = dict(meta)
+    return meta
+
+
+_SOLO_HTTP_LOCKS_GUARD = threading.Lock()
+_SOLO_HTTP_SEMS = {}
+_SOLO_HTTP_LAST_TS = {}
+
+
+def _solo_http_throttle(uid: str):
+    """Per-account anti-burst smoothing for HTTP SOLO track (configurable via env)."""
+    try:
+        gap_ms = int(os.environ.get("TRAE_SOLO_HTTP_MIN_GAP_MS", "250"))
+    except ValueError:
+        gap_ms = 250
+    if gap_ms <= 0:
+        return
+    now = time.monotonic()
+    with _SOLO_HTTP_LOCKS_GUARD:
+        last = _SOLO_HTTP_LAST_TS.get(uid, 0.0)
+        wait = (gap_ms / 1000.0) - (now - last)
+        if wait > 0:
+            _SOLO_HTTP_LAST_TS[uid] = now + wait
+        else:
+            _SOLO_HTTP_LAST_TS[uid] = now
+    if wait > 0:
+        time.sleep(min(wait, 1.0))
 
 
 def _open_solo_chat(account, body_bytes, timeout):
@@ -6298,18 +6482,29 @@ def _open_solo_chat(account, body_bytes, timeout):
         raise RuntimeError("account access token is empty")
     uid = str(getattr(account, "uid", "") or "").strip()
     extra = getattr(account, "extra", None) or {}
+    dev_info = extra.get("deviceInfo") if isinstance(extra.get("deviceInfo"), dict) else {}
+    real_dev = ""
+    real_mid = ""
     try:
         import trae_fingerprint as _fp
         _fallback_dev = _fp.trae_device_id(uid)
         _fallback_mid = _fp.trae_machine_id(uid)
+        _loc = _fp.read_local_trae_identity()
+        if _loc and str(_loc.get("user_id") or "") == uid:
+            real_dev = str(_loc.get("device_id") or "").strip()
+            real_mid = str(_loc.get("machine_id") or "").strip()
     except Exception:
         _fallback_dev, _fallback_mid = uid, ""
-    dev = str(extra.get("device_id") or os.environ.get("TRAE_DEVICE_ID") or _fallback_dev).strip()
-    mid = str(extra.get("machine_id") or os.environ.get("TRAE_MACHINE_ID") or _fallback_mid).strip()
+    dev = str(extra.get("device_id") or real_dev or os.environ.get("TRAE_DEVICE_ID") or _fallback_dev).strip()
+    mid = str(extra.get("machine_id") or real_mid or os.environ.get("TRAE_MACHINE_ID") or _fallback_mid).strip()
+    meta = _detect_trae_cn_client_meta()
+    os_ver = str(dev_info.get("os_version") or "Windows 11 Pro").strip()
+    dev_type = str(dev_info.get("os_name") or "windows").strip().lower()
+    _solo_http_throttle(uid or "anon")
     headers = {
         "Accept": "text/event-stream",
         "Content-Type": "application/json",
-        "User-Agent": "Trae/0.1.61 antigravity-cockpit-tools",
+        "User-Agent": meta["ua"],
         "Authorization": "Cloud-IDE-JWT " + token,
         "X-Cloudide-Token": token,
         "X-Ide-Token": token,
@@ -6317,16 +6512,17 @@ def _open_solo_chat(account, body_bytes, timeout):
         "X-Machine-Id": mid,
         "X-Device-Id": dev,
         "X-App-Id": "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8",
-        "X-App-Version": "default",
-        "X-Ide-Version": "0.1.61",
-        "X-Ide-Version-Code": "20260820",
-        "X-App-Version-Code": "20260820",
+        "X-App-Version": meta["ide_version"],
+        "X-Ide-Version": meta["ide_version"],
+        "X-Ide-Version-Code": meta["version_code"],
+        "X-App-Version-Code": meta["version_code"],
         "X-Ide-Version-Type": "stable",
-        "X-Device-Type": "windows",
-        "X-OS-Version": "Windows 11 Pro",
-        "X-Device-Brand": "83DG",
+        "X-Device-Type": dev_type,
+        "X-OS-Version": os_ver,
         "Request-Traffic-Type": "prod",
     }
+    if dev_info.get("device_model"):
+        headers["X-Device-Brand"] = str(dev_info["device_model"]).strip()
     req = urllib.request.Request(
         "https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat",
         data=body_bytes, headers=headers, method="POST")
@@ -7930,12 +8126,25 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
             if usage_ctx is not None:
                 usage_ctx["realm_reason"] = auto_realm_reason(model, realm)
     # Both transports share account selection, quota guards and the lifetime of the slot.
+    session_scope = session_scope or (usage_ctx or {}).get("session_scope")
+    if not session_key:
+        _msgs_for_aff = payload.get("messages") or []
+        session_key = derive_affinity_key(_msgs_for_aff)
+        if session_key and AFFINITY_DEBUG:
+            log("affinity: derived %s for %d msgs"
+                % (session_key, len(_msgs_for_aff)))
+    if session_key and session_scope:
+        # Affinity is per caller: two API keys that happen to use the same
+        # conversation id (or the same prompt prefix) must not be able to pin
+        # each other onto one upstream account.
+        session_key = (session_scope, session_key)
+
     model_key = solo_model or trae_catalog.resolve_upstream_key(model, realm=realm)
     if solo_model:
         enforce_model_context(payload, model, realm)
         if model_key != model:
             enforce_model_context(payload, model_key, realm)
-        body_obj = _solo_body(payload, model_key)
+        body_obj = _solo_body(payload, model_key, session_key=session_key)
     else:
         body_obj = build_trae_body(payload, None, model_key, realm=realm)
     body_bytes = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
@@ -7948,18 +8157,6 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                             or _params.get("reasoning_effort"))
         usage_ctx["realm"] = realm
         usage_ctx["model_key"] = model_key
-
-    session_scope = session_scope or (usage_ctx or {}).get("session_scope")
-    if not session_key:
-        session_key = derive_affinity_key(body_obj.get("messages"))
-        if session_key and AFFINITY_DEBUG:
-            log("affinity: derived %s for %d msgs"
-                % (session_key, len(body_obj.get("messages") or [])))
-    if session_key and session_scope:
-        # Affinity is per caller: two API keys that happen to use the same
-        # conversation id (or the same prompt prefix) must not be able to pin
-        # each other onto one upstream account.
-        session_key = (session_scope, session_key)
 
     total = _realm_ready_total(realm, model)
     tried = set()
@@ -11158,7 +11355,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/v1/chat/completions", "/chat/completions"):
             try:
                 trae_accounts.ensure_personal_account(account)
-                body = json.dumps(_solo_body(payload, solo_key or model),
+                body = json.dumps(_solo_body(payload, solo_key or model, session_key=session_key),
                                   ensure_ascii=False).encode("utf-8")
                 upstream = _open_solo_chat(account, body, 180)
             except (SoloRequestError, SoloImageError) as exc:
@@ -11274,6 +11471,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(exc.status, {"error": {
                 "message": msg, "type": kind, "code": exc.provider_code}})
         except Exception as exc:
+            if (not payload.get("tools")) and ("4001" in str(exc)) and self._cdp_bridge_available():
+                log("solo: HTTP 4001 fallback -> Track 1 (ahaIpc/cdp) model=%s" % model)
+                return self._handle_agent_ui({**payload, "model": model}, responses_mode=False)
             record_error(model, 502, str(exc)[:200],
                          elapsed_ms=int((time.monotonic()-started)*1000))
             return self._error(502, "Trae SOLO upstream failed: %s" % exc, "upstream_error")
@@ -11333,34 +11533,116 @@ class Handler(BaseHTTPRequestHandler):
             "usage": result["usage"] or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         })
 
-    def _handle_agent_ui(self, payload):
-        """Run a client_catalog Agent model through the local Trae CN UI bridge.
+    @staticmethod
+    def _bridge_mode():
+        mode = str(os.environ.get("TRAE_BRIDGE_MODE") or "").strip().lower()
+        if mode in ("aha", "ui", "cdp"):
+            return "aha"
+        if mode == "auto":
+            return "auto"
+        if os.environ.get("TRAE_AGENT_UI_FALLBACK") == "1":
+            return "aha"
+        return ""
+
+    @staticmethod
+    def _cdp_bridge_available(port=None):
+        p = str(port or os.environ.get("TRAE_CDP_PORT") or "9335").strip()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%s/json/list" % p, timeout=0.5) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def _handle_agent_ui(self, payload, responses_mode=False):
+        """Run a request through the local Trae CN ahaIpc/CDP bridge.
         Requires Trae CN running with --remote-debugging-port=9335 on this host.
         """
-        import subprocess, uuid
+        import subprocess
         model = str(payload.get("model") or "deepseek-v4.1-flash")
-        msgs = payload.get("messages") or []
         prompt = ""
-        for m in reversed(msgs):
-            if isinstance(m, dict) and m.get("role") == "user":
-                c = m.get("content")
-                if isinstance(c, str):
-                    prompt = c
-                elif isinstance(c, list):
-                    prompt = "".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
-                break
-        if not prompt:
-            return self._error(400, "messages must contain a user prompt", "invalid_request_error")
-        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "trae_ui_agent.mjs")
-        if not os.path.exists(helper):
-            return self._error(503, "Trae UI agent bridge is not installed", "server_error")
+        if responses_mode:
+            inp = payload.get("input")
+            if isinstance(inp, str):
+                prompt = inp
+            elif isinstance(inp, list):
+                for m in reversed(inp):
+                    if isinstance(m, dict) and m.get("role") == "user":
+                        prompt = str(_flatten_content(m.get("content")) or "")
+                        break
+        else:
+            msgs = payload.get("messages") or []
+            for m in reversed(msgs):
+                if isinstance(m, dict) and m.get("role") == "user":
+                    c = m.get("content")
+                    if isinstance(c, str):
+                        prompt = c
+                    elif isinstance(c, list):
+                        prompt = "".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
+                    break
+        if not prompt.strip():
+            return self._error(400, "messages/input must contain a user prompt", "invalid_request_error")
+        project = str(
+            payload.get("project")
+            or self.headers.get("X-Trae-Project")
+            or os.environ.get("TRAE_BRIDGE_PROJECT")
+            or "demo"
+        ).strip()
         try:
-            r = subprocess.run(["node", helper, prompt], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
-            line = (r.stdout or "").strip().splitlines()[-1] if r.stdout else ""
-            data = json.loads(line) if line else {}
+            cdp_port = int(os.environ.get("TRAE_CDP_PORT") or "9335")
+        except ValueError:
+            cdp_port = 9335
+        try:
+            import trae_cdp_bridge as _cdp_bridge
+            data = _cdp_bridge.invoke_trae_bridge(
+                prompt=prompt,
+                model=model,
+                project=project,
+                port=cdp_port,
+                timeout_sec=75,
+                prefer_aha=True,
+            )
             text = data.get("text") or ""
             if not data.get("ok") or not text:
-                return self._error(502, "Trae UI agent did not return an answer: " + (r.stderr or "")[-500:], "upstream_error")
+                return self._error(502, "Trae UI agent did not return an answer: " + str(data.get("error") or "")[-500:], "upstream_error")
+            if responses_mode:
+                resp_obj = {
+                    "id": _new_id("resp_"),
+                    "object": "response",
+                    "created_at": int(time.time()),
+                    "status": "completed",
+                    "model": model,
+                    "output": [{
+                        "id": _new_id("msg_"),
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": text, "annotations": []}],
+                    }],
+                    "output_text": text,
+                    "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                    "metadata": {
+                        "trae_session": data.get("session") or "",
+                        "trae_target": data.get("target") or "",
+                        "trae_transport": data.get("transport") or "",
+                    },
+                }
+                if payload.get("stream"):
+                    self._sse_begin()
+                    try:
+                        seq = 1
+                        def _ev(name, obj):
+                            nonlocal seq
+                            obj["type"] = name
+                            obj["sequence_number"] = seq
+                            seq += 1
+                            return ("event: %s\ndata: %s\n\n" % (name, json.dumps(obj, ensure_ascii=False))).encode("utf-8")
+                        self._sse_write(_ev("response.created", {"response": {**resp_obj, "status": "in_progress", "output": [], "output_text": ""}}))
+                        self._sse_write(_ev("response.output_text.delta", {"delta": text}))
+                        self._sse_write(_ev("response.completed", {"response": resp_obj}))
+                    finally:
+                        self._sse_end()
+                    return
+                return self._json(200, resp_obj)
             return self._json(200, {
                 "id": "chatcmpl-" + uuid.uuid4().hex,
                 "object": "chat.completion",
@@ -11595,6 +11877,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = POOL.complete_login(params, owner=self._panel_token())
             except Exception:
                 return self._error(400, "OAuth callback was rejected", "oauth_callback_failed")
+            if result.get("status") == "success":
+                _acc_info = result.get("account") if isinstance(result.get("account"), dict) else {}
+                _schedule_credit_refresh(_acc_info.get("uid"))
             return self._json(200 if result.get("status") == "success" else 400, result)
         if path == "/accounts/import/pat":
             pat = payload.get("refresh_token") or payload.get("refreshToken") or payload.get("pat") or ""
@@ -11618,6 +11903,7 @@ class Handler(BaseHTTPRequestHandler):
                 account = add(pat, realm=realm)
             except Exception as exc:
                 return self._error(400, "PAT import failed: %s" % exc)
+            _schedule_credit_refresh(account)
             view = account if isinstance(account, dict) else account.public()
             log("imported refreshToken account (%s)" % realm)
             return self._json(200, {"imported": [view],
@@ -12033,6 +12319,32 @@ class Handler(BaseHTTPRequestHandler):
                                    else "invalid_request_error")
             opener = open_upstream
             if solo_key and req_realm == "cn":
+                has_external_tools = bool(payload.get("tools"))
+                _bmode = self._bridge_mode()
+                _req_bridge = str(self.headers.get("X-Trae-Bridge") or "").strip().lower()
+                if solo_key == "Kuka-T":
+                    if has_external_tools:
+                        _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
+                        if _kuka_fb and _routed_solo_key(_kuka_fb):
+                            solo_key = _routed_solo_key(_kuka_fb)
+                            chat_req["model"] = solo_key
+                            model = solo_key
+                        else:
+                            return self._error(
+                                400,
+                                "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
+                                "invalid_request_error",
+                            )
+                    elif self._cdp_bridge_available():
+                        return self._handle_agent_ui(payload, responses_mode=True)
+                    else:
+                        return self._error(
+                            400,
+                            "Kuka-T requires local Trae CN CDP bridge (port 9335); HTTP SOLO endpoint rejects it with 4001",
+                            "invalid_request_error",
+                        )
+                elif (not has_external_tools) and (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
+                    return self._handle_agent_ui(payload, responses_mode=True)
                 if payload.get("previous_response_id"):
                     return self._error(400, "SOLO Responses requires conversation history in input; "
                                        "previous_response_id is unsupported", "invalid_request_error")
@@ -12404,6 +12716,12 @@ class Handler(BaseHTTPRequestHandler):
                     if payload.get("fetch_models"):
                         models = trae_agents.fetch_models_from_gateway(
                             base_url, api_key)
+                    elif client_id == "codex":
+                        req_r = trae_realm(self._request_realm() or CURRENT_REALM)
+                        models = [
+                            model_entry(mid, meta, realm=req_r)
+                            for mid, meta in fetch_models(realm=req_r)
+                        ]
                     result = trae_agents.integrate(
                         ACCOUNTS_DIR, client_id, base_url, api_key,
                         model=model, models=models)
@@ -12412,6 +12730,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             except trae_agents.AgentConfigError as exc:
                 return self._error(400, str(exc), "invalid_request_error")
+        if path == "/models/refresh":
+            if not self._panel_ok():
+                return self._error(401, "panel password required", "invalid_request_error")
+            payload = self._payload_or_error() or {}
+            refreshed = []
+            try:
+                import _refresh_catalog as _rc
+                _rc.register_realm_paths()
+                for _r in ("cn", "intl"):
+                    _db = _rc.state_db(_r)
+                    if _db:
+                        _rc.refresh_from_db(_r, write=True)
+                        refreshed.append(_r)
+            except Exception:
+                pass
+            if hasattr(trae_catalog, "reload"):
+                try:
+                    trae_catalog.reload()
+                except Exception:
+                    pass
+            added_solo = _sync_dynamic_solo_models()
+            codex_synced = None
+            if payload.get("sync_codex", True):
+                try:
+                    req_r = trae_realm(self._request_realm() or CURRENT_REALM)
+                    models = [model_entry(mid, meta, realm=req_r) for mid, meta in fetch_models(realm=req_r)]
+                    codex_synced = trae_agents.sync_codex_desktop_catalog(models)
+                except Exception:
+                    codex_synced = None
+            return self._json(200, {
+                "ok": True,
+                "refreshed_realms": refreshed,
+                "added_solo_models": added_solo,
+                "codex_catalog": codex_synced,
+            })
         is_account_route = (
             path.startswith("/accounts/")
             or path == "/realm"
@@ -12466,7 +12819,32 @@ class Handler(BaseHTTPRequestHandler):
         if _qoder_key is not None:
             return self._handle_qoder_chat(payload, _qoder_key)
         model_name = str(payload.get("model") or "")
-        if _routed_solo_key(model_name):
+        _solo_hit = _routed_solo_key(model_name)
+        if _solo_hit:
+            has_external_tools = bool(payload.get("tools"))
+            _bmode = self._bridge_mode()
+            _req_bridge = str(self.headers.get("X-Trae-Bridge") or "").strip().lower()
+            if _solo_hit == "Kuka-T":
+                if has_external_tools:
+                    _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
+                    if _kuka_fb and _routed_solo_key(_kuka_fb):
+                        payload["model"] = _routed_solo_key(_kuka_fb)
+                    else:
+                        return self._error(
+                            400,
+                            "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
+                            "invalid_request_error",
+                        )
+                elif self._cdp_bridge_available():
+                    return self._handle_agent_ui(payload, responses_mode=False)
+                else:
+                    return self._error(
+                        400,
+                        "Kuka-T requires local Trae CN CDP bridge (port 9335); HTTP SOLO endpoint rejects it with 4001",
+                        "invalid_request_error",
+                    )
+            elif (not has_external_tools) and (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
+                return self._handle_agent_ui(payload, responses_mode=False)
             return self._handle_agent_solo(payload)
         normalize_tool_choice(payload)
         normalize_tools(payload)

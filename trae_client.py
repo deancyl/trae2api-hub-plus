@@ -74,6 +74,42 @@ IDE_VERSION_CODE = "20260212"
 CLIENT_ID = "ono9krqynydwx5"
 CLIENT_SECRET = "-"
 
+def _detect_cn_client_meta():
+    """Detect installed Trae CN version & build date (env override -> product.json -> fallback)."""
+    ide_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
+    ver_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
+    ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
+    if not (ide_ver and ver_code):
+        candidates = []
+        local_app = os.environ.get("LOCALAPPDATA") or ""
+        if local_app:
+            candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
+        for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
+            if pf:
+                candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
+        for path in candidates:
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8-sig") as f:
+                        prod = json.load(f)
+                    if not ide_ver and prod.get("appVersion"):
+                        ide_ver = str(prod["appVersion"]).strip()
+                    if not ver_code and prod.get("date"):
+                        digits = "".join(ch for ch in str(prod["date"])[:10] if ch.isdigit())
+                        if len(digits) == 8:
+                            ver_code = digits
+                    if ide_ver:
+                        break
+                except Exception:
+                    pass
+    ide_ver = ide_ver or "3.4.36"
+    ver_code = ver_code or IDE_VERSION_CODE
+    ua = ua or ("Trae CN/%s" % ide_ver)
+    return {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
+
+
+_CN_META = _detect_cn_client_meta()
+
 REALMS = {
     "cn": {
         "key": "cn",
@@ -89,8 +125,8 @@ REALMS = {
         # 每日签到/活动（/trae/api/v2/ug/*）只在 api.trae.cn 上注册；
         # api.trae.com.cn 打过去是 404（Lead 实测 2026-10-19）。
         "ug": "https://api.trae.cn",
-        "ua": "Trae CN/3.4.3",
-        "version_code": IDE_VERSION_CODE,
+        "ua": _CN_META["ua"],
+        "version_code": _CN_META["version_code"],
         "region": "CN",
         "ai_region": "CN",
         "model_list_supported": True,

@@ -370,3 +370,299 @@ def get_trae_fingerprint(uid: str) -> dict:
         "deviceType": "windows",
         "cpu": "Intel",
     }
+
+
+def _snake_uid_fusion_info(raw) -> dict:
+    """将 iCubeAuthInfo.uidFusionInfo 转成 harness.dll 期望的 snake_case 结构。"""
+    if not isinstance(raw, dict):
+        return {}
+    mapping = {
+        "businessUid": "business_uid",
+        "business_uid": "business_uid",
+        "oldUid": "old_uid",
+        "old_uid": "old_uid",
+        "newUid": "new_uid",
+        "new_uid": "new_uid",
+        "businessStatus": "business_status",
+        "business_status": "business_status",
+        "fusionStatus": "fusion_status",
+        "fusion_status": "fusion_status",
+    }
+    out = {}
+    for k, v in raw.items():
+        if v is None:
+            continue
+        target = mapping.get(k, k)
+        out[target] = v
+    return out
+
+
+def _norm_win_path(p: str) -> str:
+    import urllib.parse
+    s = str(p or "").strip()
+    if s.lower().startswith("file://"):
+        s = urllib.parse.unquote(s[7:])
+        if len(s) >= 3 and s[0] == "/" and s[2] == ":":
+            s = s[1:]
+    return os.path.normcase(os.path.normpath(s)) if s else ""
+
+
+def _find_workspace_id(appdata_trae: str, workspace_path: str) -> str:
+    import json
+    target = _norm_win_path(workspace_path)
+    if not target:
+        return ""
+    ws_root = os.path.join(appdata_trae, "User", "workspaceStorage")
+    if not os.path.isdir(ws_root):
+        return ""
+    try:
+        entries = sorted(os.listdir(ws_root))
+    except OSError:
+        return ""
+    for name in entries:
+        ws_json = os.path.join(ws_root, name, "workspace.json")
+        if not os.path.isfile(ws_json):
+            continue
+        try:
+            with open(ws_json, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            folder = data.get("folder") if isinstance(data, dict) else ""
+            if folder and _norm_win_path(folder) == target:
+                return name
+        except Exception:
+            continue
+    return ""
+
+
+def read_local_trae_identity(workspace_path=None, appdata_dir=None, install_dir=None) -> dict:
+    """零硬编码读取本机 Trae CN 真实登录态、设备指纹、产品版本与工作区 ID。"""
+    import json
+    import platform
+
+    appdata = appdata_dir or os.environ.get("APPDATA") or ""
+    trae_data = os.path.join(appdata, "Trae CN") if appdata else ""
+    storage_path = os.path.join(trae_data, "User", "globalStorage", "storage.json")
+    tiny_path = os.path.join(trae_data, "aha", "TinyStorage")
+
+    identity = {
+        "user_id": "",
+        "token": "",
+        "name": "",
+        "email": "",
+        "scope": "marscode",
+        "login_scope": "trae",
+        "is_internal": False,
+        "uid_fusion_info": {},
+        "device_id": "",
+        "install_id": "",
+        "machine_id": "",
+        "entitlement_identity": 0,
+        "entitlement_identity_str": "",
+        "app_version": "3.4.36",
+        "vscode_version": "1.107.1",
+        "build_time": "",
+        "quality": "stable",
+        "workspace_folder": str(workspace_path or "").strip(),
+        "workspace_id": "",
+        "os_name": "windows" if os.name == "nt" else platform.system().lower(),
+        "os_version": trae_os_version(),
+        "os_release": platform.release(),
+        "arch": "x64",
+    }
+
+    decrypt_fn = None
+    try:
+        import trae_client as _tc
+        decrypt_fn = getattr(_tc, "decrypt_icube_blob", None)
+    except Exception:
+        decrypt_fn = None
+
+    # 1. storage.json: machineId + iCubeAuthInfo + iCubeServerData
+    if storage_path and os.path.isfile(storage_path):
+        try:
+            with open(storage_path, "r", encoding="utf-8-sig") as f:
+                st = json.load(f)
+            if isinstance(st, dict):
+                mid = str(st.get("telemetry.machineId") or "").strip()
+                if mid:
+                    identity["machine_id"] = mid
+                raw_auth = st.get("iCubeAuthInfo://icube.cloudide")
+                if raw_auth and callable(decrypt_fn):
+                    dec = decrypt_fn(raw_auth)
+                    if isinstance(dec, dict):
+                        identity["user_id"] = str(dec.get("userId") or "").strip()
+                        identity["token"] = str(dec.get("token") or "").strip()
+                        acc = dec.get("account") if isinstance(dec.get("account"), dict) else {}
+                        identity["name"] = str(acc.get("username") or acc.get("name") or "").strip()
+                        identity["email"] = str(acc.get("email") or "").strip()
+                        scope = str(acc.get("scope") or "marscode").strip()
+                        identity["scope"] = scope
+                        identity["login_scope"] = str(acc.get("loginScope") or "trae").strip()
+                        identity["is_internal"] = (scope.lower() == "bytedance")
+                        identity["uid_fusion_info"] = _snake_uid_fusion_info(dec.get("uidFusionInfo"))
+                raw_srv = st.get("iCubeServerData://icube.cloudide")
+                if isinstance(raw_srv, str) and raw_srv.strip():
+                    try:
+                        srv = json.loads(raw_srv)
+                        ent = srv.get("entitlementInfo") if isinstance(srv, dict) else {}
+                        if isinstance(ent, dict):
+                            if ent.get("identity") is not None:
+                                identity["entitlement_identity"] = ent.get("identity")
+                            if ent.get("identityStr"):
+                                identity["entitlement_identity_str"] = str(ent.get("identityStr")).strip()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    # 2. aha/TinyStorage: real device_id_str
+    if tiny_path and os.path.isfile(tiny_path) and callable(decrypt_fn):
+        try:
+            with open(tiny_path, "r", encoding="utf-8-sig") as f:
+                tiny = json.load(f)
+            tsd = tiny.get("tiny_storage_data") if isinstance(tiny, dict) else {}
+            if isinstance(tsd, dict) and tsd.get("aha.device.device_id"):
+                dec_dev = decrypt_fn(tsd.get("aha.device.device_id"))
+                if isinstance(dec_dev, dict):
+                    did = str(dec_dev.get("device_id_str") or dec_dev.get("device_id") or "").strip()
+                    iid = str(dec_dev.get("install_id_str") or dec_dev.get("install_id") or "").strip()
+                    if did:
+                        identity["device_id"] = did
+                    if iid:
+                        identity["install_id"] = iid
+        except Exception:
+            pass
+
+    # 3. product.json: appVersion / version / date / quality
+    prod_candidates = []
+    if install_dir:
+        prod_candidates.append(os.path.join(install_dir, "resources", "app", "product.json"))
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    if local_app:
+        prod_candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
+    for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
+        if pf:
+            prod_candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
+    for ppath in prod_candidates:
+        if os.path.isfile(ppath):
+            try:
+                with open(ppath, "r", encoding="utf-8-sig") as f:
+                    prod = json.load(f)
+                if isinstance(prod, dict):
+                    if prod.get("appVersion"):
+                        identity["app_version"] = str(prod["appVersion"]).strip()
+                    if prod.get("version"):
+                        identity["vscode_version"] = str(prod["version"]).strip()
+                    if prod.get("date"):
+                        identity["build_time"] = str(prod["date"]).strip()
+                    if prod.get("quality"):
+                        identity["quality"] = str(prod["quality"]).strip()
+                    break
+            except Exception:
+                pass
+
+    # 4. workspace_id for target workspace_path
+    if workspace_path and trae_data:
+        ws_id = _find_workspace_id(trae_data, workspace_path)
+        if ws_id:
+            identity["workspace_id"] = ws_id
+
+    return identity
+
+
+def build_aha_envelope(identity: dict, service: str, method: str, data: dict,
+                       session_id: str = None, channel_id: str = None, req_id: str = None) -> dict:
+    """按 Trae CN convertReqToRustPayload 结构构造零硬编码的 ahaIpc JSON-RPC 2.0 请求信封。"""
+    import uuid
+
+    ident = identity if isinstance(identity, dict) else {}
+    sid = str(session_id or uuid.uuid4())
+    cid = str(channel_id or uuid.uuid4())
+    rid = str(req_id or f"{method}-{int(time.time() * 1000)}")
+
+    uid = str(ident.get("user_id") or "")
+    did = str(ident.get("device_id") or "")
+    mid = str(ident.get("machine_id") or "")
+    ws_folder = str(ident.get("workspace_folder") or "")
+    ws_id = str(ident.get("workspace_id") or "")
+
+    user_info = {
+        "name": str(ident.get("name") or ""),
+        "token": str(ident.get("token") or ""),
+        "is_internal": bool(ident.get("is_internal")),
+        "user_id": uid,
+        "scope": str(ident.get("scope") or "marscode"),
+        "loginScope": str(ident.get("login_scope") or "trae"),
+        "email": str(ident.get("email") or ""),
+    }
+    if isinstance(ident.get("uid_fusion_info"), dict) and ident.get("uid_fusion_info"):
+        user_info["uid_fusion_info"] = dict(ident["uid_fusion_info"])
+
+    common_params = {
+        "icube_uid": uid,
+        "user_id": uid,
+        "biz_user_id": uid,
+        "user_is_login": bool(uid and ident.get("token")),
+        "user_unique_id": did,
+        "device_id": did,
+        "machine_id": mid,
+        "arch": str(ident.get("arch") or "x64"),
+        "system": "win32" if os.name == "nt" else "linux",
+        "scope": str(ident.get("scope") or "marscode"),
+        "organization": "",
+        "vscode_version": str(ident.get("vscode_version") or "1.107.1"),
+        "tenant": "marscode",
+        "region": "CN",
+        "aiRegion": "CN",
+        "quality": str(ident.get("quality") or "stable"),
+        "build_time": str(ident.get("build_time") or ""),
+        "window_id": 1,
+        "window_type": "Agent",
+        "workspace_id": ws_id,
+        "app_version": str(ident.get("app_version") or "3.4.36"),
+        "os_name": str(ident.get("os_name") or "windows"),
+        "os_version": str(ident.get("os_version") or "Windows 11 Pro"),
+        "os_release": str(ident.get("os_release") or ""),
+        "platform": "electron",
+        "identity": ident.get("entitlement_identity", 0),
+        "identity_str": str(ident.get("entitlement_identity_str") or ""),
+    }
+
+    streamlined_common_params = {
+        "user_id": uid,
+        "device_id": did,
+        "machine_id": mid,
+        "app_version": common_params["app_version"],
+        "region": "CN",
+        "workspace_id": ws_id,
+    }
+
+    client_info = {
+        "device_id": did,
+        "connect_session_id": sid,
+        "workspace_id": ws_id,
+        "workspace_folder": ws_folder,
+        "workspace_folders": [ws_folder] if ws_folder else [],
+    }
+
+    return {
+        "jsonrpc": "2.0",
+        "method": "request",
+        "id": rid,
+        "params": [
+            {
+                "packet_type": "request",
+                "channel_id": cid,
+                "session_id": sid,
+                "params": {
+                    "service": service,
+                    "method": method,
+                    "data": data if isinstance(data, dict) else {},
+                    "user_info": user_info,
+                    "common_params": common_params,
+                    "streamlined_common_params": streamlined_common_params,
+                    "client_info": client_info,
+                },
+            }
+        ],
+    }

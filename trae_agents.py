@@ -445,22 +445,166 @@ def _codex_home(home):
     return os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
 
 
+def _fmt_rate_badge(rate):
+    if rate is None:
+        return ""
+    try:
+        v = float(rate)
+    except (TypeError, ValueError):
+        return ""
+    if v == 0:
+        return "0x 免费"
+    return ("%s" % f"{v:.4f}".rstrip("0").rstrip(".")) + "x"
+
+
+_DEFAULT_CODEX_INSTRUCTIONS = (
+    "You are Codex, an engineering coding agent sharing a workspace with the user until the goal is verified.\n"
+    "Prefer concise progress updates, rg for search, and apply_patch for edits.\n"
+)
+
+
+def _read_codex_instructions(codex_home):
+    cat_dir = os.path.join(codex_home, "model-catalogs")
+    if os.path.isdir(cat_dir):
+        for fn in ("trae2api-hub-catalog.json", "colab-qwen4-catalog.json"):
+            p = os.path.join(cat_dir, fn)
+            if os.path.isfile(p):
+                try:
+                    data = json.loads(_read_text(p) or "{}")
+                    models = data.get("models") or []
+                    if models and isinstance(models[0], dict) and models[0].get("base_instructions"):
+                        return str(models[0]["base_instructions"])
+                except Exception:
+                    pass
+    return _DEFAULT_CODEX_INSTRUCTIONS
+
+
+def build_codex_desktop_catalog(models, base_instructions=None):
+    """Build Codex Desktop model-catalogs JSON with consumption rate badges."""
+    instr = base_instructions or _DEFAULT_CODEX_INSTRUCTIONS
+    entries = []
+    seen = set()
+    for idx, m in enumerate(models or []):
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid or mid in seen or m.get("available") is False:
+            continue
+        seen.add(mid)
+        ctx_win = int(m.get("context_window") or m.get("max_input_tokens") or 128000)
+        max_out = int(m.get("max_output_tokens") or 16384)
+        caps = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
+        multimodal = bool(m.get("multimodal") or caps.get("vision"))
+        modalities = ["text", "image"] if multimodal else ["text"]
+        rate = m.get("consumption_rate")
+        if rate is None:
+            rate = m.get("price_factor")
+        badge = str(m.get("rate_label") or _fmt_rate_badge(rate) or "").strip()
+        if mid == "Kuka-T":
+            badge = (badge + " · 仅纯对话/9335") if badge else "仅纯对话/9335"
+        display_name = "%s [%s]" % (mid, badge) if badge else mid
+        ctx_label = ("%dK" % (ctx_win // 1000)) if ctx_win < 1000000 else ("%.2fM" % (ctx_win / 1000000.0))
+        rate_desc = ("倍率 %s" % badge) if badge else "Trae 网关模型"
+        desc = "Trae2API-Hub · %s · 上下文 %s / 输出 %dK%s" % (
+            rate_desc, ctx_label, max_out // 1000, " · 支持看图" if multimodal else ""
+        )
+        entries.append({
+            "shell_type": "shell_command",
+            "visibility": "list",
+            "supported_in_api": True,
+            "priority": 1000 - idx * 10,
+            "additional_speed_tiers": [],
+            "availability_nux": None,
+            "upgrade": None,
+            "base_instructions": instr,
+            "model_messages": {"instructions_template": instr},
+            "supports_reasoning_summaries": True,
+            "default_reasoning_summary": "none",
+            "support_verbosity": True,
+            "default_verbosity": "low",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text",
+            "truncation_policy": {"mode": "tokens", "limit": 10000},
+            "supports_parallel_tool_calls": True,
+            "supports_image_detail_original": False,
+            "context_window": ctx_win,
+            "max_context_window": ctx_win,
+            "effective_context_window_percent": 95,
+            "experimental_supported_tools": [],
+            "input_modalities": modalities,
+            "supports_search_tool": False,
+            "prefer_websockets": False,
+            "service_tiers": [],
+            "tool_mode": None,
+            "multi_agent_version": "v2",
+            "use_responses_lite": False,
+            "include_skills_usage_instructions": False,
+            "auto_compact_token_limit": int(ctx_win * 0.85),
+            "comp_hash": "3000",
+            "reasoning_summary_format": "experimental",
+            "minimal_client_version": "0.144.0",
+            "slug": mid,
+            "display_name": display_name,
+            "description": desc,
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": "快速响应"},
+                {"effort": "medium", "description": "均衡思考（推荐）"},
+                {"effort": "high", "description": "深度推理"},
+                {"effort": "xhigh", "description": "极限深度推理"},
+            ],
+            "include_plugin_usage_instructions": False,
+            "include_apps_usage_instructions": False,
+            "node_repl_auto_review_required": False,
+            "node_repl_disabled": False,
+            "max_output_tokens": max_out,
+            "name": display_name,
+            "vendor": "Trae2API-Hub",
+            "quota_tier": "free",
+            "foreign_proxy_required": False,
+            "is_official": True,
+            "source": "trae2api_hub",
+        })
+    return _dump_json({"models": entries})
+
+
+def sync_codex_desktop_catalog(models, home=None):
+    """Sync model-catalogs/trae2api-hub-catalog.json if Codex home exists."""
+    codex_home = _codex_home(home or os.path.expanduser("~"))
+    if not os.path.isdir(codex_home):
+        return None
+    cat_path = os.path.join(codex_home, "model-catalogs", "trae2api-hub-catalog.json")
+    instr = _read_codex_instructions(codex_home)
+    content = build_codex_desktop_catalog(models, base_instructions=instr)
+    _atomic_write_text(cat_path, content)
+    return cat_path
+
+
 def _apply_codex(paths, ctx):
     config_path = paths["config"]
     text = _read_text(config_path)
     text = toml_upsert_top_key(text, "model_provider", PROVIDER_ID)
     if ctx.get("model"):
         text = toml_upsert_top_key(text, "model", ctx["model"])
+    text = toml_upsert_top_key(text, "model_catalog_json", "model-catalogs/trae2api-hub-catalog.json")
     text = toml_upsert_table(text, "model_providers." + PROVIDER_ID, {
         "name": PROVIDER_NAME,
         "base_url": ctx["base_url_v1"],
         "wire_api": "responses",
         "env_key": "OPENAI_API_KEY",
+        "requires_openai_auth": True,
+        "supports_websockets": False,
+        "stream_idle_timeout_ms": 300000,
     })
     auth_path = paths["auth"]
     auth = _load_json(auth_path, "codex auth")
     auth = deep_merge(auth, {"OPENAI_API_KEY": ctx["api_key"]})
-    return {config_path: text, auth_path: _dump_json(auth)}
+    out = {config_path: text, auth_path: _dump_json(auth)}
+    cat_path = paths.get("catalog")
+    if cat_path and (ctx.get("models") or []):
+        instr = _read_codex_instructions(os.path.dirname(config_path))
+        out[cat_path] = build_codex_desktop_catalog(ctx.get("models") or [], base_instructions=instr)
+    return out
 
 
 def _apply_opencode(paths, ctx):
@@ -583,12 +727,13 @@ CLIENTS = {
     },
     "codex": {
         "id": "codex",
-        "label": "Codex CLI",
-        "desc": "OpenAI Codex CLI；注册 trae2api-hub Responses provider。",
+        "label": "Codex CLI / Desktop",
+        "desc": "OpenAI Codex CLI 与桌面版；注册 trae2api-hub Responses provider 并同步带倍率模型目录。",
         "protocol": "openai",
         "files": lambda home: {
             "config": os.path.join(_codex_home(home), "config.toml"),
             "auth": os.path.join(_codex_home(home), "auth.json"),
+            "catalog": os.path.join(_codex_home(home), "model-catalogs", "trae2api-hub-catalog.json"),
         },
         "probe": lambda home: (
             os.path.isdir(_codex_home(home))

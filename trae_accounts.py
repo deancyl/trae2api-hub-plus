@@ -2676,10 +2676,23 @@ class AccountPool(object):
         if error:
             return result
         staged = []
+        local_ident = {}
+        try:
+            import trae_fingerprint as _fp
+            local_ident = _fp.read_local_trae_identity()
+        except Exception:
+            local_ident = {}
         for index, row in enumerate(rows, start=1):
             try:
                 account = Account.from_desktop(row, directory=self.dir)
                 account.uid = _safe_uid(account.uid)
+                if local_ident and str(local_ident.get("user_id") or "") == str(account.uid):
+                    if local_ident.get("device_id") and not account.extra.get("device_id"):
+                        account.extra["device_id"] = local_ident["device_id"]
+                    if local_ident.get("machine_id") and not account.extra.get("machine_id"):
+                        account.extra["machine_id"] = local_ident["machine_id"]
+                    if local_ident.get("uid_fusion_info") and not account.extra.get("uid_fusion_info"):
+                        account.extra["uid_fusion_info"] = dict(local_ident["uid_fusion_info"])
             except Exception as exc:
                 result["errors"].append("#%d: %s" % (index, exc))
                 continue

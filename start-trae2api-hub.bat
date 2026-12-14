@@ -86,7 +86,7 @@ goto :eof
 
 :run
 echo ===========================================================
-echo   Trae2API-Hub  (Trae CN + INTL -> OpenAI compatible)
+echo   Trae2API-Hub  (Trae CN + INTL -^> OpenAI compatible)
 echo.
 echo   API      : http://127.0.0.1:%PORT%/v1
 echo   Dashboard: http://127.0.0.1:%PORT%/

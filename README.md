@@ -1,7 +1,8 @@
 # Trae2API-Hub — 国际版、国内版双区多账号网关中枢
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.1.5-2496ED?style=flat-square" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/Release-v1.12.4_(Fork)-2496ED?style=flat-square" alt="Version 1.12.4">
+  <img src="https://img.shields.io/badge/Upstream-v1.11.0-64748B?style=flat-square" alt="Upstream v1.11.0">
   <img src="https://img.shields.io/badge/Python-3.11+-blue.svg?style=flat-square" alt="Python">
   <img src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square" alt="OpenAI API">
   <img src="https://img.shields.io/badge/Dual_Realm-CN_%26_Intl-0DBD8B?style=flat-square" alt="Dual Realm">
@@ -12,6 +13,9 @@
 
 **Trae2API-Hub** 把 Trae **国际版**与**国内版**的原生模型服务封装成标准 **OpenAI 兼容 API**，支持 Chat Completions、Responses（Codex / Claude Code）与 Anthropic Messages。项目提供双区账号池、自动换区、模型目录、流式推理、工具调用，以及一套完整的 Web 监控看板。
 
+> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.12.4）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
+> 重点围绕 **Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、策略 1 双轨自动分流（加固 HTTP SOLO + 纯 Python `ahaIpc` 桥接）、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.12.4）](#-fork-演进说明v1120--v1124架构思路对比与-todo)。
+>
 > **1.1.5 的核心变化：模型状态更准确。** 官方客户端可用、但网关 raw_chat 未接入的模型标为「仅 App」，不再误显示为「不可用」；同 Key 模型行自动去重。 看板现在直接读取 Trae v2 entitlement 的 usage_summary，并同时展示国内版与国际版账号。 看板检测到新版本后会显示顶部徽标与「一键更新」按钮，点击即可下载、备份、替换并自动重启。
 >
 > **1.0.0 的基础：国际版不再需要 Trae 桌面版。**  
@@ -90,7 +94,18 @@
 
 ### 方式一：本机直接运行（推荐先试）
 
-Windows：
+Windows（**v1.12.1+ 推荐：无黑框统一启动 + 原生系统托盘 + 无插件独立看板**）：
+
+```powershell
+# 一键生成桌面快捷方式（可选 -EnableAutoStart 同时加入开机自启）
+powershell -ExecutionPolicy Bypass -File .\install-desktop-shortcut.ps1
+
+# 或直接双击 launch-gui.vbs（无黑框后台常驻网关 + 右下角状态栏托盘 + 干净看板窗口）
+# 停止服务与托盘：
+powershell -ExecutionPolicy Bypass -File .\stop-trae2api-hub.ps1
+```
+
+Windows（传统终端启动）：
 
 `§bat
 start-trae2api-hub.bat
@@ -412,6 +427,7 @@ python _diag_gateway.py --chat
 
 ## 🗺️ Roadmap
 
+### 上游原有 Roadmap
 - [x] 国际版直连（无桌面 / Docker）
 - [x] 双区账号池 / 自动换区
 - [x] 模型目录与升级标记
@@ -424,6 +440,79 @@ python _diag_gateway.py --chat
 - [ ] Webhook / 飞书 / Telegram 告警
 - [ ] 智能成本-延迟路由
 - [ ] 多租户账单与预算
+
+---
+
+## 🔥 Fork 演进说明（v1.12.0 → v1.12.4）：架构思路、对比与 TODO
+
+本分支基于上游 `v1.11.0` 围绕 **Codex Desktop 深度兼容、低风控防检测、高可靠 Windows 桌面常驻运维** 完成了 5 个连续迭代：
+
+| 版本 | 核心演进内容 |
+| :--- | :--- |
+| **v1.12.0** | 低风控积分实时感知与 30 分钟活跃号惰性校准；官方接入 Codex Desktop（自动生成带倍率的 `trae2api-hub-catalog.json`）；动态 CN SOLO 模型池发现（24 个模型，补全 `MiniMax-M4` / `GLM-5.4` / `Kimi-K3.1-Pro` / `Qwen4-Max` 等）与全链路倍率展示；清除第三方 UA/旧版本头硬编码并自动读取本机 `product.json` |
+| **v1.12.1** | 统一无黑框桌面启动器（纯 ASCII 无 BOM `launch-gui.vbs` / `launch-silent.vbs`）、桌面快捷方式安装器（`install-desktop-shortcut.ps1`）、优雅停服脚本（`stop-trae2api-hub.ps1`）与私有隔离 `--user-data-dir` 独立看板窗口 |
+| **v1.12.2** | Windows 原生零依赖系统托盘（`tools/tray/Trae2APIHubTray.cs` + `build_tray.ps1`），内置 Win32 顶级无父消息窗体、`TaskbarCreated` 与电源唤醒重注册、实时状态圆点图标及右键全功能运维菜单 |
+| **v1.12.3** | 独立看板窗口追加 `--disable-extensions` 等参数彻底禁止加载浏览器扩展插件；升级 `trae_ui_agent.mjs` 快速诊断 `no_editor` 与官方排队提示透传 |
+| **v1.12.4** | `trae_fingerprint.py` 实现零硬编码本机真实身份解密（`storage.json` + `aha/TinyStorage` + `workspaceStorage`），彻底打通 `ahaIpc`（实测 `code=0`）；新增纯 Python 标准库 `trae_cdp_bridge.py`；落地**策略 1 双轨自动分流**与 `not payload.get("tools")` 门禁，100% 保留 Codex 自带 harness；托盘新增一键启动 9335 调试桥接入口 |
+
+### 一、核心变动思路详解
+
+1. **低风控积分刷新机制（零轮询 + 活跃惰性校准）**
+   - **设计原因**：官方客户端不会无故高频轮询账单接口，高频定时刷 `/entitlement` 反而容易暴露异常流量。
+   - **实现方式**：看板与系统托盘默认只读 `/credits/summary`（纯内存/本地账本汇总，**0 次上游请求**）；新号导入（OAuth / PAT）时同步校准 1 次；正常使用期间仅在 `record_usage()` 记账后且距上次校准 ≥ 30 分钟（`TRAE_CREDIT_CALIBRATE_INTERVAL=1800`）时，才在后台顺带校准 1 次。空闲账号 0 请求。
+
+2. **Codex Desktop 完整接入与动态倍率模型池**
+   - **设计原因**：Codex Desktop 依赖 `/v1/responses` 与自由格式 `custom` (`apply_patch`) 工具调用，同时用户需要直观看到每个模型的积分倍率（如 `0x 免费`、`0.78x`）以及哪些模型不支持外部工具。
+   - **实现方式**：`trae_proxy.py` 新增 `_sync_dynamic_solo_models()` 与 `POST /models/refresh`，动态合并最新 24 个 CN SOLO 模型并统一输出 `consumption_rate` / `rate_label`；`trae_agents.py` 新增 `build_codex_desktop_catalog()`，接入 Codex 时自动写入 `config.toml`（含 `supports_websockets = false`）并生成带倍率徽章的 `trae2api-hub-catalog.json`，其中 `Kuka-T` 显式标为 `[仅纯对话/9335]` 防止误选。
+
+3. **零硬编码真实身份采集 + 策略 1 双轨自动分流（核心防封架构）**
+   - **实测根因**：
+     - 底层 `POST /api/agent/v3/llm_utils_chat` 本身是 Trae 无会话辅助接口，协议不含 `project_id`/`workspace_id`，落库时账单必然显示“项目空 / 模型 `—`”；而正式带 `项目名 | 模型名` 的账单由本地 `harness.dll` 经 v5 会话协议族发出。
+     - 但 Codex Desktop 的 `apply_patch` / 多轮本地工具流必须由外部 harness 主导，无法塞入 `harness.dll` 的封闭 Agent 循环。
+   - **实现方式**：
+     - **零硬编码身份**：`trae_fingerprint.read_local_trae_identity()` 复用 `decrypt_icube_blob()` 实时解密本机 `storage.json`、`aha/TinyStorage`、`workspaceStorage` 与 `product.json`，动态获取真实 `user_id`、`token`、`uid_fusion_info`、`device_id`、`machine_id` 与目标 `demo` 项目的 `workspace_id`，彻底替代失效的静态 `aha_packet.json`。
+     - **策略 1 双轨自动分流**：
+       - **Track 2（主通道：加固版 HTTP SOLO）**：所有常规 SOLO 模型与全部带 `tools`（如 Codex `apply_patch`）的请求一律直走 Track 2，**100% 保留 Codex 自带 harness**；同时对齐真实 `device_id`/`machine_id`/`X-App-Version`，采用确定性 24 位 hex `session_id` 在同任务内复用，并加入单号防突发平滑节流（`TRAE_SOLO_HTTP_MIN_GAP_MS`）。
+       - **Track 1（降级 / 独占通道：纯 Python `trae_cdp_bridge.py`）**：基于标准库 WebSocket 直连本机 `9335` 端口，优先走 `ahaIpc`（`create_chat_session` 绑定 `demo` + `send_message`），异常时自动降级 `cdp-dom`。仅在请求无 `tools` 的 `Kuka-T`、HTTP SOLO 返回 `4001` 降级、或显式指定 `X-Trae-Bridge: aha` / `TRAE_BRIDGE_MODE=aha` 时自动切入。
+
+4. **Windows 桌面级无黑框常驻与状态栏托盘**
+   - `launch-gui.vbs` / `launch-silent.vbs` 严格纯 ASCII 无 BOM，使用 8.3 短路径与 HTTP `/health` 探活自愈；独立看板窗口使用隔离 `--user-data-dir` 并强制 `--disable-extensions` 杜绝加载第三方插件。
+   - `tools/tray/Trae2APIHubTray.cs` 通过系统内置 .NET 4.x `csc.exe` 按需编译至 `.gitignore` 忽略目录 `data/`，无第三方依赖；遵循 Win32 顶级无父消息窗体与 `TaskbarCreated` / 唤醒重注册规范，提供绿/琥珀/红实时状态圆点、双击开看板、启停重启、手动校准积分、刷新模型池、开机自启开关及一键拉起 9335 调试桥接。
+
+---
+
+### 二、原版（v1.11.0）与本 Fork 版（v1.12.4）利弊对比
+
+| 维度 | 原版（v1.11.0） | 本 Fork 版（v1.12.4） |
+| :--- | :--- | :--- |
+| **跨平台与轻量度** | **优势**：纯 Python 跨平台，Docker/Linux/macOS 开箱即用，代码改动面小 | **取舍**：核心网关依然 100% 跨平台，但新增的托盘伴侣与 VBS 启动器面向 **Windows 桌面端深度定制** |
+| **防检测与指纹一致性** | **劣势**：SOLO 头硬编码 `antigravity-cockpit-tools`、`Trae/0.1.61`、`X-App-Version: default`，与本机客户端指纹严重冲突 | **优势**：清除第三方标识，自动同步本机 `product.json` 与 `TinyStorage` / `storage.json` 真实设备指纹，同任务复用 24 位 hex `session_id` 并带并发节流 |
+| **Codex Desktop 体验** | **劣势**：仅提供基础 `/v1/responses` 兼容，无倍率目录、未标注 `Kuka-T` 边界，开启 9335 时带 `tools` 请求会被误截胡 | **优势**：一键生成 24 模型带倍率 Codex Catalog，`not payload.get("tools")` 硬门禁 100% 保护 Codex 自带 harness |
+| **`ahaIpc` / `Kuka-T` 可用性** | **劣势**：`aha_packet.json` 硬编码异主身份导致 `ahaIpc` 必报 `500`；依赖外部 `node.exe` | **优势**：纯 Python 标准库零硬编码动态解密身份，实测 `ahaIpc` 返回 `code=0`，失败自动降级 `cdp-dom` 并识别排队横幅 |
+| **积分刷新与模型池** | **劣势**：缺少活跃惰性校准策略；CN 快照停留在 20 模型，缺失 `MiniMax-M4` 且未透出倍率 | **优势**：零上游本地汇总 + 30 分钟活跃惰性校准；完整覆盖 24 个 CN SOLO 模型并在 API/看板/Codex 全链路展示倍率 |
+| **桌面常驻与运维体验** | **劣势**：批处理启动留有黑框终端，浏览器易加载个人插件，无状态栏快捷入口 | **优势**：零黑框静默常驻 + 原生系统托盘一键运维 + 无插件独立看板窗口 |
+
+---
+
+### 三、原版（v1.11.0）很明显的不足（实测证据汇总）
+
+1. **明文暴露第三方工具指纹**：原版 `trae_proxy.py` 在 SOLO 请求头中直接写死 `User-Agent: Trae/0.1.61 antigravity-cockpit-tools`、`X-Ide-Version: 0.1.61`、`X-App-Version: default` 与 `X-Device-Brand: 83DG`，与同机运行的官方最新版 Trae CN 客户端产生明显指纹矛盾。
+2. **`MiniMax-M4` 等新模型缺少 `session_id` 导致直接报错**：原版 `_solo_body()` 未注入 `session_id`，调用 `MiniMax-M4` 时上游直接返回 `solo error 2001: missing new user promo request identity`。
+3. **UI/AHA 桥接因硬编码异主身份必然失败**：原版 `tools/aha_packet.json` 写死了作者本人的 `user_id`、`device_id`、`machine_id`、`workspace_id` 且缺失 `uid_fusion_info`，在任何其他机器上调 `window.vscode.ahaIpc.connect("ai-agent")` 都会被 `harness.dll` 拒绝并报 `500: request identity processing failed`；且未找到输入框时会死等 60 秒超时。
+4. **开启 9335 桥接时会误截胡 Codex 工具流**：当 `TRAE_BRIDGE_MODE=auto` 且 `9335` 端口开启时，原版路由未检查 `payload.get("tools")`，会把 Codex 带 `apply_patch` 的 `/v1/responses` 请求误送入纯文本 UI 桥接，导致 Codex 工具调用链断裂。
+5. **模型池滞后且缺失消费倍率**：原版 CN 快照仅 20 个模型，缺少 `MiniMax-M4`、`MiniMax-M4-Highspeed`、`GLM-5.4` 等新模型，且未在 `/v1/models`、看板和 Codex 配置中透出 `consumption_rate` 倍率。
+6. **Windows 桌面体验粗糙**：仅提供 `.bat` 黑框启动脚本，缺少无黑框常驻守护、状态栏快捷控制与无扩展污染的独立看板窗口。
+
+---
+
+### 四、我们的后续 TODO
+
+- [ ] **多账号隔离与主/小号分流策略**：在看板「账号」与「路由编排」中支持为账号打标签（如 `主号-保真` / `小号-Codex`），自动把高并发 Codex HTTP SOLO 流量优先路由至小号池，降低高积分主号在账单中出现大量无项目流水的暴露面。
+- [ ] **Track 1 (`ahaIpc`) 真流式 SSE 增量推送**：将 `trae_cdp_bridge.py` 从当前的 `get_messages` 轮询升级为直接订阅 `ch.on("message")` 的增量 delta 流式回调，进一步降低 `Kuka-T` / `ahaIpc` 首字延迟。
+- [ ] **看板可观测性增强**：在 `usage.jsonl` 与看板「统计 / 最近请求」中显式展示 `transport`（`http_solo` / `aha_ipc` / `cdp_dom` / `http_raw`）分布与官方项目会话占比。
+- [ ] **`ahaIpc` 多会话并发池**：为 `trae_cdp_bridge.py` 增加 `chat_session_id` 池化复用与 2~3 路并发信号量控制，减少频繁 `create_chat_session` 的冷启动开销。
+- [ ] **托盘面板快捷切换模型/桥接模式**：在系统托盘右键菜单中支持直接查看 `9335` 在线状态并一键切换 `TRAE_BRIDGE_MODE`（`auto` / `aha` / `http`）。
+- [ ] **跨平台托盘与文档补全**：为 macOS / Linux 桌面用户提供可选的轻量状态栏伴侣脚本，并持续同步上游 `shuishuipingan/trae2api-hub` 的安全补丁与新模型适配。
 
 
 ---
