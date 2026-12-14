@@ -1,3 +1,79 @@
+## [1.13.4] - 2026-12-15
+
+### 新增 / 修复
+
+- **彻底支持 Codex 多会话并发**：`trae_accounts.py` 将默认单号并发上限 `TRAE_MAX_INFLIGHT` 从 `2` 提升至 `6`（对齐 Trae CN 官方 `context_config` 下发的 `sub_agent_concurrency.limit = 5` + 主会话 = `6`），保留 `TRAE_MAX_INFLIGHT` 环境变量与构造参数覆盖（`0` 保持不限语义）。
+- **并发满载自动等槽机制**：`trae_proxy.py` 在 `open_upstream()` 中新增 `_has_saturated_ready_account()` 与轮询等槽逻辑（`SLOT_WAIT_MAX = 15s`，支持 `TRAE_SLOT_WAIT_MAX` 覆盖）；当健康账号仅因并发满载无空闲时自动等待槽位释放并续上请求，超过上限返回明确的 `429 busy (max_inflight=...)` 供客户端退避重试，不再 40ms 秒抛误导性的 `503 cooling down`。
+
+### 验证
+
+- `test_v5_client`（10/10 OK，含默认并发上限、等槽成功恢复与超时 429 专项回归）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
+## [1.13.3] - 2026-12-14
+
+### 修复
+
+- **模型级冷却隔离**：`trae_accounts.py` 的 `Account.note_error()` 将带 `model` 参数的瞬时错误/限流（`429`、`4011`、`502`/超时等）改为仅写入 `model_cooldowns[model]`，不再冻结全局 `cooldown_until`（账号级致命错误 `1001`/`401`/`403`/`4008`/`4015`/`4019` 仍触发全局冷却）。
+- **单号池短冷却压低**：`trae_proxy.py` 将单号池（`total <= 1`）瞬时 5xx/4xx 冷却压至 `3s`（落入自动等待重试窗口内），避免单次上游抖动中断 Codex 多轮会话。
+
+### 验证
+
+- `test_v5_client`（9/9 OK，含 `test_per_model_cooldown_isolation`）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
+## [1.13.2] - 2026-12-14
+
+### 新增 / 修复
+
+- **彻底破局 `Kuka-T [0x 免费]` 外部工具调用**：`trae_v5_client.py` 将 `Kuka-T` 切换至 `agent_type: "solo_agent_remote"` 并开放 `capabilities.mcp_tools`，注入 `TOOL_ROUTING.md` 跳过内置 `ExperienceRecall`，并新增 `_open_v5_internal_continuation()` 对内置工具调用透明自动续接。
+- **解除 Codex 工具流拦截**：`trae_proxy.py` 在 `TRAE_V5_ENABLED=1` 时放行 `Kuka-T` 的 `tools` 请求；`trae_agents.py` 移除 `Kuka-T` 目录徽章的纯对话限制标注。
+
+### 验证
+
+- 实测真机 `/v1/responses` 两轮流式工具闭环（`Kuka-T` → `exec_command` → `function_call_output` → 最终答复）零排队通过；离线回归全绿。
+
+## [1.13.1] - 2026-12-14
+
+### 修复
+
+- **修复看板「本机客户端」检测依据误报**：`trae_agents.overview()` 新增 `_probe_details()` 返回 `evidence` 与 `config_paths`，修复已检测到的客户端展开详情时误显示“未检测到安装痕迹”的原版缺陷。
+- **Codex 空模型目录覆写保护**：`trae_agents.sync_codex_desktop_catalog()` 与 `_apply_codex()` 拒绝用空列表覆盖 `trae2api-hub-catalog.json`，防止 Codex Desktop 启动报 `must contain at least one model`。
+
+### 验证
+
+- `test_v5_client` 新增 `test_agents_overview_evidence_and_empty_catalog_guard` 离线回归，全套回归通过。
+
+## [1.13.0] - 2026-12-14
+
+### 新增
+
+- **原生纯 HTTP `v5/generate` 引擎**：新增 `trae_v5_client.py`，直接对接官方 `POST https://trae-api-cn.mchost.guru/api/agent/v5/generate`（`X-Harness: true` + `X-Trae-Request-ID`），彻底解决 Trae CN 账单「消耗明细」项目名称空白与模型显示 `—` 的问题。
+- **100% 保留 Codex 工具链**：通过 `solo_agent_lite` + `capabilities.mcp_tools`（`defer_loading: False` 与 `mcp_codex_<name>` 双射）+ `raw_rules` 系统提示注入 + 线程安全 LRU `V5SessionStore`（`context_id` / `history_id_list` / `input.tool_results` 续接与无状态历史引导）完整支持 Codex `exec_command` / `apply_patch` 多轮流式工具调用。
+- **纯 HTTP 直连 `Kuka-T`**：无需开启本机 9335 调试桥接即可直接调用 `Kuka-T`。
+- **平滑降级与一键回滚**：`_open_solo_upstream()` 支持内联图片或非终止异常自动回退 `v3/llm_utils_chat`，并保留 `TRAE_V5_ENABLED=0` 一键回滚开关。
+
+### 修复
+
+- **Codex `view_image` 兼容**：`_solo_inline_image()` 支持 `input_image` 与字符串形式 `image_url`，`_solo_messages()` 自动将 `role: "tool"` 中返回的图片提升至尾部 `user` 消息，解决 `SOLO images are supported only in user messages` 报错。
+
+### 验证
+
+- 新增 `test_v5_client.py` 单元测试，真机实测 `MiniMax-M4` 两轮 `/v1/responses` 工具闭环与 Trae CN 账单归因显示正常；全量回归通过。
+
+## [1.12.4] - 2026-12-14
+
+> 汇总 Fork 初始里程碑 **v1.12.0 → v1.12.4** 五轮连续迭代。
+
+### 新增
+
+- **Codex Desktop 完整接入与 24 模型动态倍率池（v1.12.0）**：动态补全 24 个 CN SOLO 模型（含 `MiniMax-M4`、`MiniMax-M4-Highspeed`、`GLM-5.4`、`Kimi-K3.1-Pro`、`Qwen4-Max` 等），全链路展示消费倍率；接入 Codex 时自动生成带倍率徽章的 `trae2api-hub-catalog.json` 与 `config.toml`；新增 `POST /models/refresh`。
+- **低风控惰性积分校准（v1.12.0）**：看板与托盘只读 `/credits/summary`（零上游请求），日常仅在记账后且距上次校准 ≥ 30 分钟时后台惰性校准，空闲号零请求。
+- **Windows 无黑框启动器与原生状态栏托盘（v1.12.1–v1.12.3）**：新增纯 ASCII 无 BOM `launch-gui.vbs` / `launch-silent.vbs`、`install-desktop-shortcut.ps1`、`stop-trae2api-hub.ps1`；独立看板窗口使用私有 `--user-data-dir` 并强制 `--disable-extensions` 禁载扩展；新增零依赖 WinForms 托盘 `tools/tray/Trae2APIHubTray.cs`（Win32 顶级无父消息窗体 + `TaskbarCreated` 重注册 + 实时状态圆点 + 全功能右键菜单）。
+- **零硬编码真实指纹采集与纯 Python CDP 桥接（v1.12.4）**：`trae_fingerprint.py` 实时解密本机 `storage.json`、`aha/TinyStorage`、`workspaceStorage` 与 `product.json`；新增标准库 `trae_cdp_bridge.py`；落地策略 1 双轨自动分流与 `not payload.get("tools")` 硬门禁保护 Codex harness。
+
+### 修复
+
+- 清除 `antigravity-cockpit-tools` / `Trae/0.1.61` / `X-App-Version: default` 硬编码第三方指纹；为 `_solo_body()` 补充确定性 24 位 hex `session_id` 修复 `MiniMax-M4` 报 `solo error 2001`；加入单号并发节流（`TRAE_SOLO_HTTP_MIN_GAP_MS`）。
+
 ## [1.11.0] - 2026-12-14
 
 ### 修复

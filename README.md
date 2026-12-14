@@ -499,14 +499,29 @@ python _diag_gateway.py --chat
 
 ---
 
-### 三、原版（v1.11.0）很明显的不足（实测证据汇总）
+### 三、致敬上游，但这些槽点实在不吐不快（极客踩坑实录）
 
-1. **明文暴露第三方工具指纹**：原版 `trae_proxy.py` 在 SOLO 请求头中直接写死 `User-Agent: Trae/0.1.61 antigravity-cockpit-tools`、`X-Ide-Version: 0.1.61`、`X-App-Version: default` 与 `X-Device-Brand: 83DG`，与同机运行的官方最新版 Trae CN 客户端产生明显指纹矛盾。
-2. **`MiniMax-M4` 等新模型缺少 `session_id` 导致直接报错**：原版 `_solo_body()` 未注入 `session_id`，调用 `MiniMax-M4` 时上游直接返回 `solo error 2001: missing new user promo request identity`。
-3. **UI/AHA 桥接因硬编码异主身份必然失败**：原版 `tools/aha_packet.json` 写死了作者本人的 `user_id`、`device_id`、`machine_id`、`workspace_id` 且缺失 `uid_fusion_info`，在任何其他机器上调 `window.vscode.ahaIpc.connect("ai-agent")` 都会被 `harness.dll` 拒绝并报 `500: request identity processing failed`；且未找到输入框时会死等 60 秒超时。
-4. **开启 9335 桥接时会误截胡 Codex 工具流**：当 `TRAE_BRIDGE_MODE=auto` 且 `9335` 端口开启时，原版路由未检查 `payload.get("tools")`，会把 Codex 带 `apply_patch` 的 `/v1/responses` 请求误送入纯文本 UI 桥接，导致 Codex 工具调用链断裂。
-5. **模型池滞后且缺失消费倍率**：原版 CN 快照仅 20 个模型，缺少 `MiniMax-M4`、`MiniMax-M4-Highspeed`、`GLM-5.4` 等新模型，且未在 `/v1/models`、看板和 Codex 配置中透出 `consumption_rate` 倍率。
-6. **Windows 桌面体验粗糙**：仅提供 `.bat` 黑框启动脚本，缺少无黑框常驻守护、状态栏快捷控制与无扩展污染的独立看板窗口。
+> 先说一句 **Respect**：上游 `shuishuipingan/trae2api-hub` 用纯 Python 零第三方依赖把国际/国内双区网关、看板、多协议适配（Chat / Responses / Messages）全搓了出来，骨架非常干净，绝对是社区神作。
+>
+> 但正因为我们拿它当 **主力 Codex Desktop 生产力底座** 高强度实测了一整晚，也踩出了原版 v1.11.0 里一堆让人血压飙升又忍不住笑出声的“极客名场面”。以下全部附实测证据，绝不口嗨：
+
+1. **防封伪装界的“自爆卡车”**
+   原版 `trae_proxy.py` 在 SOLO 请求头里堂而皇之写死 `User-Agent: Trae/0.1.61 antigravity-cockpit-tools`、`X-Ide-Version: 0.1.61`、`X-App-Version: default` 与 `X-Device-Brand: 83DG`。好家伙，本机开着最新版 Trae CN，隔壁发着上古 0.1.61 版本还自带第三方工具大名——这哪是伪装客户端，这是拿着大喇叭在风控服务器门口喊“快来查我”。
+2. **把作者自己的“身份证”硬编码传上了 GitHub**
+   原版 `tools/aha_packet.json` 直接写死了某台神秘开发机的 `user_id`、`device_id`、`machine_id`、`workspace_id`，还顺手漏掉了 `uid_fusion_info`。结果任何路人拉下代码一跑 `ahaIpc.connect("ai-agent")`，`harness.dll` 看一眼身份不符当场回敬 `500: request identity processing failed`；更绝的是，没找到输入框时脚本还能原地死等整整 60 秒才超时，主打一个“只要我等得够久，DOM 总会自己长出来”。
+3. **`v3/llm_utils_chat` 的“幽灵账单”与 `session_id` 失踪案**
+   原版死磕无会话辅助接口 `v3/llm_utils_chat`，打出来的官方消耗明细清一色 **项目名空白、模型栏一条孤零零的 `—`**，在账单列表里鹤立鸡群；而且 `_solo_body()` 压根没塞 `session_id`，一叫 `MiniMax-M4` 上游秒甩 `solo error 2001: missing new user promo request identity`。最后我们直接拆了 `harness.dll` 协议、纯 HTTP 切进原生 `v5/generate` 才把账单和 `Kuka-T` 彻底救活。
+4. **开启 9335 桥接直接把 Codex 工具链“一锅端”**
+   原版 `TRAE_BRIDGE_MODE=auto` 时路由只看 9335 开没开，压根不管请求里有没有 `payload.get("tools")`。于是 Codex Desktop 辛辛苦苦拼好的 `apply_patch` / `exec_command` 工具请求，被它一把塞进了纯文本 UI 桥接里，Codex 自己的 harness 直接原地蒸发。
+5. **看板里的“薛定谔客户端探测”**
+   打开看板「智能体配置 → 本机客户端」，卡片右上角赫然挂着绿色徽章 **「已检测到」**；满怀期待点开「检测依据与配置位置」，里面冷冰冰甩出一行：**「未检测到安装痕迹；不执行程序，不读取凭据。」**——翻源码一看，`overview()` 只算了布尔值，压根没把 `evidence` 和 `config_paths` 返回给前端。主打一个“我知道你装了，但我偏不说在哪”。
+6. **“一人咳嗽，全村封控”的全局连坐冷却 + 40ms 秒拒并发闸门**
+   - 原本单账号池里只要某个冷门模型偶发一个 `502` 或 `429`，`note_error()` 反手就把整个账号的全局 `cooldown_until` 锁死，哪怕你想切去别的健康模型也吃 `503 cooling down`；
+   - 更离谱的是默认 `TRAE_MAX_INFLIGHT = 2` 且没有任何等槽排队：Codex 里刚并发开到第 3 个会话，网关连 1 秒都不肯等，**39ms 当场秒抛 `503: all are disabled, cooling down, or expired`**——看报错还以为账号挂了，查完日志才发现账号好好的，纯粹是门卫只放俩人进门还不让排队。
+7. **停留在过去的模型快照 + Windows 黑框全家桶**
+   CN 快照停留在 20 个模型，新出的 `MiniMax-M4`、`GLM-5.4` 查无此人，所有模型也不标积分倍率（用户全凭盲猜哪个 0x 免费）；Windows 下只给个 `.bat` 黑框窗口，开个看板还顺手把你个人 Edge 里的几十个浏览器扩展全加载一遍。
+
+> 以上 7 条槽点，现已在 **v1.12.0 → v1.13.4** 逐一连根拔起（全部附离线回归与真机实测验证）。欢迎同样爱折腾的极客提 Issue / PR 一起把这台“零依赖引擎”打磨到极致。
 
 ---
 
