@@ -1507,7 +1507,11 @@ class Account(object):
             seconds = window
         elif code == 429:
             window = float(cooldown if cooldown is not None else COOLDOWN_RATE)
-            self.cooldown_until = max(self.cooldown_until, now + window)
+            if model:
+                self.model_cooldowns[str(model)] = max(
+                    self.model_cooldowns.get(str(model), 0.0), now + window)
+            else:
+                self.cooldown_until = max(self.cooldown_until, now + window)
             seconds = window
         elif code == 4023:
             if model:
@@ -1519,7 +1523,13 @@ class Account(object):
             else:
                 window = min(COOLDOWN_CAP, COOLDOWN_BASE * (2 ** min(self.fails - 1, 5)))
             if window > 0:          # cooldown=0：只记错误时间（刷新退避用），不冻结
-                self.cooldown_until = max(self.cooldown_until, now + window)
+                # 模型级瞬时错误/限流仅隔离对应模型，避免单号池一个模型抖动连带把所有其他模型锁成 503；
+                # 账号级配额耗尽（4008）或未指定模型时仍走全局冷却。
+                if model and code != 4008:
+                    self.model_cooldowns[str(model)] = max(
+                        self.model_cooldowns.get(str(model), 0.0), now + window)
+                else:
+                    self.cooldown_until = max(self.cooldown_until, now + window)
             seconds = window
         if persist:
             self.save()

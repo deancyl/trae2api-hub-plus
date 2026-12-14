@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.2"
+VERSION = "1.13.3"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -8444,19 +8444,21 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
             continue
         if _is_transient_upstream(code, detail) \
                 or _is_transient_transport(exc_obj):
+            _tcd = 3 if total <= 1 else 15
             account.note_error("HTTP %s upstream transient: %s"
                                % (code, detail[:100]), code=code,
-                               model=model, cooldown=15)
+                               model=model, cooldown=_tcd)
             log("upstream still transient (HTTP %d) after %d tries on '%s' "
-                "- short cooldown, rotating"
-                % (code, TRANSIENT_MAX_RETRIES + 1, account.uid[:8]),
+                "- short cooldown (%.0fs), rotating"
+                % (code, TRANSIENT_MAX_RETRIES + 1, account.uid[:8], _tcd),
                 level="WARN", tag="chat")
             if session_key and POOL:
                 POOL.affinity.unbind(session_key)
             continue
         if 400 <= code < 500:
+            _4xx_cd = 3 if total <= 1 else None
             account.note_error("HTTP %s: %s" % (code, detail[:120]),
-                               code=code, model=model)
+                               code=code, model=model, cooldown=_4xx_cd)
             if session_key and POOL:
                 POOL.affinity.unbind(session_key)
             continue

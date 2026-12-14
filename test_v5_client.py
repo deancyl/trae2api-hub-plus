@@ -198,6 +198,21 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             self.assertTrue(codex["evidence"])
             self.assertTrue(any("config.toml" in p for p in codex["config_paths"]))
 
+    def test_per_model_cooldown_isolation(self):
+        import tempfile
+        import trae_accounts as A
+        with tempfile.TemporaryDirectory() as td:
+            acc = A.Account({"uid": "u1", "token": "t1", "realm": "cn"}, path=os.path.join(td, "u1.json"))
+            import time as _t
+            # Model-scoped 502 / 429 must only cool Kuka-T, never freeze MiniMax-M4 globally
+            acc.note_error("HTTP 502 transient", code=502, model="Kuka-T", cooldown=15, persist=False)
+            self.assertGreater(acc.model_cooldowns.get("Kuka-T", 0), _t.time())
+            self.assertEqual(acc.model_cooldowns.get("MiniMax-M4", 0), 0)
+            self.assertFalse(acc.in_cooldown())
+            # Account-wide 4008 quota exhausted must still freeze globally
+            acc.note_error("Trae 4008: quota exhausted", code=4008, model="MiniMax-M4", cooldown=60, persist=False)
+            self.assertTrue(acc.in_cooldown())
+
 
 if __name__ == "__main__":
     unittest.main()
