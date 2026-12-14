@@ -569,13 +569,24 @@ def build_codex_desktop_catalog(models, base_instructions=None):
 
 
 def sync_codex_desktop_catalog(models, home=None):
-    """Sync model-catalogs/trae2api-hub-catalog.json if Codex home exists."""
+    """Sync model-catalogs/trae2api-hub-catalog.json if Codex home exists.
+
+    Never overwrite an existing catalog with an empty model list (Codex Desktop
+    rejects an empty model_catalog_json at startup).
+    """
+    if not models:
+        return None
     codex_home = _codex_home(home or os.path.expanduser("~"))
     if not os.path.isdir(codex_home):
         return None
     cat_path = os.path.join(codex_home, "model-catalogs", "trae2api-hub-catalog.json")
     instr = _read_codex_instructions(codex_home)
     content = build_codex_desktop_catalog(models, base_instructions=instr)
+    try:
+        if not (json.loads(content).get("models") or []):
+            return None
+    except Exception:
+        return None
     _atomic_write_text(cat_path, content)
     return cat_path
 
@@ -603,7 +614,12 @@ def _apply_codex(paths, ctx):
     cat_path = paths.get("catalog")
     if cat_path and (ctx.get("models") or []):
         instr = _read_codex_instructions(os.path.dirname(config_path))
-        out[cat_path] = build_codex_desktop_catalog(ctx.get("models") or [], base_instructions=instr)
+        cat_content = build_codex_desktop_catalog(ctx.get("models") or [], base_instructions=instr)
+        try:
+            if json.loads(cat_content).get("models"):
+                out[cat_path] = cat_content
+        except Exception:
+            pass
     return out
 
 
@@ -805,6 +821,61 @@ def _client(client_id):
 # 三主入口：overview / plan / integrate / restore
 # ---------------------------------------------------------------------------
 
+def _probe_details(client_id, client, home):
+    """Return (installed, evidence_list, config_paths) without executing binaries."""
+    files_map = client["files"](home) or {}
+    config_paths = [p for p in files_map.values() if p]
+    evidence = []
+
+    if client_id == "claude-code":
+        cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+        if os.path.isdir(cfg_dir):
+            evidence.append("目录存在: %s" % cfg_dir)
+        if os.path.isfile(files_map.get("settings", "")):
+            evidence.append("配置文件已存在")
+        if shutil.which("claude"):
+            evidence.append("PATH 探测到 claude")
+    elif client_id == "codex":
+        cdir = _codex_home(home)
+        if os.path.isdir(cdir):
+            evidence.append("目录存在: %s" % cdir)
+        if os.path.isfile(files_map.get("config", "")):
+            evidence.append("config.toml 已存在")
+        if os.path.isfile(files_map.get("catalog", "")):
+            evidence.append("模型目录已同步")
+        if shutil.which("codex"):
+            evidence.append("PATH 探测到 codex")
+    elif client_id == "opencode":
+        odir = os.path.join(home, ".config", "opencode")
+        if os.path.isdir(odir):
+            evidence.append("目录存在: %s" % odir)
+        if os.path.isfile(files_map.get("config", "")):
+            evidence.append("opencode.json 已存在")
+        if shutil.which("opencode"):
+            evidence.append("PATH 探测到 opencode")
+    elif client_id == "dsh":
+        ddir = _dsh_home(home)
+        if os.path.isdir(ddir):
+            evidence.append("目录存在: %s" % ddir)
+        if os.path.isfile(files_map.get("settings", "")):
+            evidence.append("settings.yaml 已存在")
+        if shutil.which("dsh"):
+            evidence.append("PATH 探测到 dsh")
+    elif client_id == "crush":
+        crdir = os.path.join(home, ".config", "crush")
+        if os.path.isdir(crdir):
+            evidence.append("目录存在: %s" % crdir)
+        if os.path.isfile(files_map.get("config", "")):
+            evidence.append("crush.json 已存在")
+        if shutil.which("crush"):
+            evidence.append("PATH 探测到 crush")
+
+    installed = bool(client["probe"](home))
+    if installed and not evidence:
+        evidence.append("已探测到本机安装")
+    return installed, evidence, config_paths
+
+
 def overview(accounts_dir, home=None):
     """本机探测：装了哪些客户端、各自的接入状态（只读，不碰任何文件）。"""
     home = _resolve_home(home)
@@ -812,7 +883,7 @@ def overview(accounts_dir, home=None):
     out = []
     for client_id in sorted(CLIENTS):
         client = CLIENTS[client_id]
-        installed = bool(client["probe"](home))
+        installed, evidence, config_paths = _probe_details(client_id, client, home)
         record = state.get(client_id) if installed else None
         out.append({
             "id": client_id,
@@ -825,6 +896,8 @@ def overview(accounts_dir, home=None):
             "applied_at": (record or {}).get("applied_at"),
             "base_url": (record or {}).get("base_url"),
             "model": (record or {}).get("model"),
+            "evidence": evidence,
+            "config_paths": config_paths,
         })
     return {"clients": out}
 

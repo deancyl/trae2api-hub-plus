@@ -177,6 +177,22 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(out[0][0]["content"], "Hello V5")
         self.assertEqual(out[1][1], "stop")
 
+    def test_agents_overview_evidence_and_empty_catalog_guard(self):
+        import tempfile
+        import trae_agents
+        with tempfile.TemporaryDirectory() as td:
+            codex_dir = os.path.join(td, ".codex")
+            os.makedirs(codex_dir, exist_ok=True)
+            with open(os.path.join(codex_dir, "config.toml"), "w", encoding="utf-8") as f:
+                f.write('model_provider = "trae2api-hub"\n')
+            # Empty catalog sync must refuse to overwrite
+            self.assertIsNone(trae_agents.sync_codex_desktop_catalog([], home=td))
+            ov = trae_agents.overview(td, home=td)
+            codex = [c for c in ov["clients"] if c["id"] == "codex"][0]
+            self.assertTrue(codex["installed"])
+            self.assertTrue(codex["evidence"])
+            self.assertTrue(any("config.toml" in p for p in codex["config_paths"]))
+
 
 if __name__ == "__main__":
     unittest.main()
