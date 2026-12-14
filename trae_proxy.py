@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.1"
+VERSION = "1.13.2"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -12435,25 +12435,25 @@ class Handler(BaseHTTPRequestHandler):
                 _bmode = self._bridge_mode()
                 _req_bridge = str(self.headers.get("X-Trae-Bridge") or "").strip().lower()
                 if solo_key == "Kuka-T":
-                    if has_external_tools:
-                        _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
-                        if _kuka_fb and _routed_solo_key(_kuka_fb):
-                            solo_key = _routed_solo_key(_kuka_fb)
-                            chat_req["model"] = solo_key
-                            model = solo_key
-                        else:
-                            return self._error(
-                                400,
-                                "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
-                                "invalid_request_error",
-                            )
-                    elif (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
+                    import trae_v5_client as _v5c
+                    if (_bmode == "aha" or _req_bridge == "aha") and (not has_external_tools) and self._cdp_bridge_available():
                         return self._handle_agent_ui(payload, responses_mode=True)
-                    else:
-                        import trae_v5_client as _v5c
-                        if not _v5c.v5_enabled():
-                            if self._cdp_bridge_available():
-                                return self._handle_agent_ui(payload, responses_mode=True)
+                    if not _v5c.v5_enabled():
+                        if has_external_tools:
+                            _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
+                            if _kuka_fb and _routed_solo_key(_kuka_fb):
+                                solo_key = _routed_solo_key(_kuka_fb)
+                                chat_req["model"] = solo_key
+                                model = solo_key
+                            else:
+                                return self._error(
+                                    400,
+                                    "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) for external tool-calling",
+                                    "invalid_request_error",
+                                )
+                        elif self._cdp_bridge_available():
+                            return self._handle_agent_ui(payload, responses_mode=True)
+                        else:
                             return self._error(
                                 400,
                                 "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) or local Trae CN CDP bridge (port 9335)",
@@ -12941,23 +12941,23 @@ class Handler(BaseHTTPRequestHandler):
             _bmode = self._bridge_mode()
             _req_bridge = str(self.headers.get("X-Trae-Bridge") or "").strip().lower()
             if _solo_hit == "Kuka-T":
-                if has_external_tools:
-                    _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
-                    if _kuka_fb and _routed_solo_key(_kuka_fb):
-                        payload["model"] = _routed_solo_key(_kuka_fb)
-                    else:
-                        return self._error(
-                            400,
-                            "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
-                            "invalid_request_error",
-                        )
-                elif (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
+                import trae_v5_client as _v5c
+                if (_bmode == "aha" or _req_bridge == "aha") and (not has_external_tools) and self._cdp_bridge_available():
                     return self._handle_agent_ui(payload, responses_mode=False)
-                else:
-                    import trae_v5_client as _v5c
-                    if not _v5c.v5_enabled():
-                        if self._cdp_bridge_available():
-                            return self._handle_agent_ui(payload, responses_mode=False)
+                if not _v5c.v5_enabled():
+                    if has_external_tools:
+                        _kuka_fb = str(os.environ.get("TRAE_KUKA_TOOLS_FALLBACK_MODEL") or "").strip()
+                        if _kuka_fb and _routed_solo_key(_kuka_fb):
+                            payload["model"] = _routed_solo_key(_kuka_fb)
+                        else:
+                            return self._error(
+                                400,
+                                "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) for external tool-calling",
+                                "invalid_request_error",
+                            )
+                    elif self._cdp_bridge_available():
+                        return self._handle_agent_ui(payload, responses_mode=False)
+                    else:
                         return self._error(
                             400,
                             "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) or local Trae CN CDP bridge (port 9335)",

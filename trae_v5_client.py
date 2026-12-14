@@ -31,7 +31,7 @@ V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
 V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_]+")
-_NON_TOOL_V5_AGENT_ONLY = {"Kuka-T"}
+_V5_REMOTE_AGENT_MODELS = {"Kuka-T"}
 
 
 def v5_enabled():
@@ -485,7 +485,13 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         })
         user_txt = "Continue based on the latest tool outputs above."
 
-    agent_type = "solo_agent" if model_key in _NON_TOOL_V5_AGENT_ONLY else "solo_agent_lite"
+    agent_type = "solo_agent_remote" if model_key in _V5_REMOTE_AGENT_MODELS else "solo_agent_lite"
+    if agent_type == "solo_agent_remote" and caps is not None:
+        raw_rules.append({
+            "file_path": "TOOL_ROUTING.md",
+            "content": "Never call ExperienceRecall. Always call the provided MCP tools directly.",
+            "rule_type": "always_apply",
+        })
     run_context = {
         "agent": {
             "agent_type": agent_type,
@@ -495,7 +501,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     }
     if raw_rules:
         run_context["base_render_context"] = {"raw_rules": raw_rules}
-    if caps is not None and agent_type != "solo_agent":
+    if caps is not None:
         run_context["capabilities"] = caps
 
     body = {
@@ -581,12 +587,16 @@ class V5StreamResponse:
 
     is_v5 = True
 
-    def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None):
+    def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None,
+                 account=None, client_meta=None, timeout=180):
         self.raw_resp = raw_resp
         self.state = state
         self.full_to_orig = full_to_orig or {}
         self.turn_count = turn_count
         self.store = store if store is not None else SESSION_STORE
+        self.account = account
+        self.client_meta = client_meta
+        self.timeout = timeout
 
     def close(self):
         try:
@@ -609,7 +619,39 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
     raw_resp = urllib.request.urlopen(req, timeout=timeout)
-    return V5StreamResponse(raw_resp, state, full_to_orig, meta.get("turn_count", 0), store=store)
+    return V5StreamResponse(
+        raw_resp, state, full_to_orig, meta.get("turn_count", 0),
+        store=store, account=account, client_meta=client_meta, timeout=timeout,
+    )
+
+
+def _open_v5_internal_continuation(account, state, internal_slots, client_meta=None, timeout=180):
+    """Auto-reply to Trae-internal tools (e.g. ExperienceRecall) not exposed to Codex."""
+    results = []
+    for _, slot in sorted(internal_slots.items()):
+        msg = "No internal record available. Proceed directly using the user's provided tools."
+        results.append({
+            "tool_call_id": slot["id"],
+            "tool_name": slot["mapped_name"] or slot["name"],
+            "status": "success",
+            "content": msg,
+            "output": msg,
+        })
+    body = {
+        "context_id": state.context_id,
+        "history_id_list": list(state.history_id_list),
+        "turn": {
+            "session_id": state.conversation_id,
+            "conversation_id": state.conversation_id,
+            "user_message_id": state.user_message_id or str(uuid.uuid4()),
+            "agent_run_id": state.agent_run_id or str(uuid.uuid4()),
+        },
+        "input": {"tool_results": {"results": results}},
+    }
+    headers = build_v5_headers(account, client_meta=client_meta)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _normalize_tool_args(acc_args, last_chunk):
@@ -748,6 +790,47 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             if fr:
                 finish_reason = fr
             break
+
+    # If model only called Trae-internal tools (e.g. ExperienceRecall) not in Codex's tool list,
+    # transparently auto-continue up to 2 hops without leaking unknown tool names to Codex.
+    if (
+        tool_slots
+        and full_to_orig
+        and state is not None
+        and state.context_id
+        and state.history_id_list
+        and getattr(v5_resp, "account", None) is not None
+        and getattr(v5_resp, "_internal_hops", 0) < 2
+    ):
+        all_internal = all(
+            (slot.get("mapped_name") or "") not in full_to_orig
+            and (slot.get("name") or "") not in full_to_orig.values()
+            for slot in tool_slots.values()
+        )
+        if all_internal:
+            cont_raw = _open_v5_internal_continuation(
+                v5_resp.account, state, tool_slots,
+                client_meta=getattr(v5_resp, "client_meta", None),
+                timeout=getattr(v5_resp, "timeout", 180),
+            )
+            cont_resp = V5StreamResponse(
+                cont_raw, state, full_to_orig, turn_count, store=store,
+                account=v5_resp.account,
+                client_meta=getattr(v5_resp, "client_meta", None),
+                timeout=getattr(v5_resp, "timeout", 180),
+            )
+            cont_resp._internal_hops = getattr(v5_resp, "_internal_hops", 0) + 1
+            try:
+                yield from iter_v5_deltas(
+                    cont_resp,
+                    terminal_checker=terminal_checker,
+                    status_mapper=status_mapper,
+                    upstream_error_cls=upstream_error_cls,
+                    invalid_args_cls=invalid_args_cls,
+                )
+            finally:
+                cont_resp.close()
+            return
 
     # Persist updated v5 session state for subsequent turns
     if state is not None and state.context_id and state.history_id_list and store is not None:

@@ -130,12 +130,17 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(res0["status"], "success")
         self.assertEqual(res0["output"], "file1.txt")
 
-    def test_kuka_uses_solo_agent_without_capabilities(self):
-        payload = {"model": "Kuka-T", "messages": [{"role": "user", "content": "Hi"}]}
+    def test_kuka_uses_solo_agent_remote_with_capabilities(self):
+        payload = {
+            "model": "Kuka-T",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "tools": [{"type": "function", "function": {"name": "exec_command", "description": "run", "parameters": {"type": "object", "properties": {}}}}],
+        }
         body, _, _, _ = V5.build_v5_request(self.acc, payload, "Kuka-T", store=self.store)
-        self.assertEqual(body["run_context"]["agent"]["agent_type"], "solo_agent")
+        self.assertEqual(body["run_context"]["agent"]["agent_type"], "solo_agent_remote")
         self.assertEqual(body["run_context"]["agent"]["config_name"], "Kuka-T")
-        self.assertNotIn("capabilities", body["run_context"])
+        self.assertIn("capabilities", body["run_context"])
+        self.assertEqual(body["run_context"]["capabilities"]["available_tool_list"], ["mcp_codex_exec_command"])
 
     def test_stateless_bootstrap_on_cache_miss(self):
         payload = {

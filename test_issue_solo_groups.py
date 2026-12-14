@@ -553,7 +553,7 @@ class SoloProtocolAlignmentTests(unittest.TestCase):
             self.assertEqual(P.Handler._bridge_mode(), "")
 
     def test_v112_lazy_credit_calibration_and_model_rates(self):
-        self.assertEqual(P.VERSION, "1.13.1")
+        self.assertEqual(P.VERSION, "1.13.2")
         entry = P.model_entry("MiniMax-M4", {"consumption_rate": 0, "context_window": 1064000, "max_tokens": 128000, "multimodal": True}, realm="cn")
         entry["available"] = True
         self.assertEqual(entry.get("consumption_rate"), 0.0)
@@ -639,11 +639,11 @@ class SoloProtocolAlignmentTests(unittest.TestCase):
         self.assertEqual(len(s1), 24)
         self.assertTrue(all(c in "0123456789abcdef" for c in s1))
 
-        # 3. Codex Catalog marks Kuka-T as pure-chat / 9335 only
+        # 3. Codex Catalog displays Kuka-T 0x free badge (now full tool-calling via v5 solo_agent_remote)
         cat = json.loads(trae_agents.build_codex_desktop_catalog([
             {"id": "Kuka-T", "consumption_rate": 0, "available": True},
         ]))
-        self.assertIn("纯对话/V5直连", cat["models"][0]["display_name"])
+        self.assertIn("0x 免费", cat["models"][0]["display_name"])
 
         # 4. Codex view_image tool output image is hoisted to a trailing user message
         tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
