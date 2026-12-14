@@ -553,7 +553,7 @@ class SoloProtocolAlignmentTests(unittest.TestCase):
             self.assertEqual(P.Handler._bridge_mode(), "")
 
     def test_v112_lazy_credit_calibration_and_model_rates(self):
-        self.assertEqual(P.VERSION, "1.12.4")
+        self.assertEqual(P.VERSION, "1.13.0")
         entry = P.model_entry("MiniMax-M4", {"consumption_rate": 0, "context_window": 1064000, "max_tokens": 128000, "multimodal": True}, realm="cn")
         entry["available"] = True
         self.assertEqual(entry.get("consumption_rate"), 0.0)
@@ -643,7 +643,30 @@ class SoloProtocolAlignmentTests(unittest.TestCase):
         cat = json.loads(trae_agents.build_codex_desktop_catalog([
             {"id": "Kuka-T", "consumption_rate": 0, "available": True},
         ]))
-        self.assertIn("仅纯对话/9335", cat["models"][0]["display_name"])
+        self.assertIn("纯对话/V5直连", cat["models"][0]["display_name"])
+
+        # 4. Codex view_image tool output image is hoisted to a trailing user message
+        tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        solo_msgs = P._solo_messages({
+            "messages": [
+                {"role": "user", "content": "check screenshot"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "call_img_1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_img_1",
+                    "content": [{"type": "input_image", "image_url": tiny_png}],
+                },
+            ]
+        })
+        self.assertEqual(len(solo_msgs), 4)
+        self.assertEqual(solo_msgs[2]["role"], "tool")
+        self.assertEqual(solo_msgs[2]["tool_call_id"], "call_img_1")
+        self.assertEqual(solo_msgs[3]["role"], "user")
+        self.assertEqual(solo_msgs[3]["content"][1]["type"], "image_url")
 
 
 class QuietHandler(P.Handler):

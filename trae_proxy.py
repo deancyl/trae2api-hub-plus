@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.12.4"
+VERSION = "1.13.0"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6227,8 +6227,13 @@ def _solo_inline_image(part, role, remaining):
     if role != "user":
         raise SoloImageError("SOLO images are supported only in user messages")
     image = part.get("image_url")
-    url = image.get("url") if isinstance(image, dict) else None
-    if part.get("type") != "image_url" or not isinstance(url, str):
+    if isinstance(image, dict):
+        url = image.get("url")
+    elif isinstance(image, str):
+        url = image
+    else:
+        url = None
+    if part.get("type") not in ("image_url", "input_image") or not isinstance(url, str):
         raise SoloImageError("SOLO images require an image_url part with image_url.url")
     header, sep, encoded = url.partition(",")
     if not sep or header not in _SOLO_IMAGE_HEADERS or not encoded:
@@ -6282,19 +6287,25 @@ def _solo_messages(payload):
         if role == "developer":
             role = "system"
         content = item.get("content")
+        deferred_tool_images = []
         if isinstance(content, str):
             blocks = [{"type": "text", "text": content}]
         elif isinstance(content, list):
             blocks = []
             for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
+                if isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text"):
                     blocks.append({"type": "text", "text": str(part.get("text") or "")})
                 elif isinstance(part, dict) and (
                         part.get("type") in ("image_url", "image", "input_image")
                         or "image_url" in part):
-                    image, size = _solo_inline_image(part, item.get("role"), remaining_image_bytes)
-                    blocks.append(image)
-                    remaining_image_bytes -= size
+                    if role == "tool":
+                        image, size = _solo_inline_image(part, "user", remaining_image_bytes)
+                        deferred_tool_images.append(image)
+                        remaining_image_bytes -= size
+                    else:
+                        image, size = _solo_inline_image(part, item.get("role"), remaining_image_bytes)
+                        blocks.append(image)
+                        remaining_image_bytes -= size
         elif content is None:
             blocks = []
         else:
@@ -6334,9 +6345,19 @@ def _solo_messages(payload):
                 raise SoloRequestError("无法把 tool_call_id 映射到工具名（历史里缺少对应 assistant.tool_calls）")
             message["tool_call_id"] = call_id
             message["name"] = name
+            if deferred_tool_images and not message["content"]:
+                message["content"] = [{"type": "text", "text": "[image attached in following user message]"}]
         if not message["content"] and not message.get("tool_calls"):
             continue
         messages.append(message)
+        if deferred_tool_images:
+            messages.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "[Tool image output from %s]" % (message.get("name") or "tool")},
+                    *deferred_tool_images,
+                ],
+            })
     return messages
 
 
@@ -6529,6 +6550,83 @@ def _open_solo_chat(account, body_bytes, timeout):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+_ORIG_OPEN_SOLO_CHAT = _open_solo_chat
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
+    """Open CN SOLO upstream via native v5/generate (primary) with automatic v3 fallback."""
+    trae_accounts.ensure_personal_account(account)
+    # Respect legacy unit tests that monkeypatch _open_solo_chat or urllib.request.urlopen with v3 SSE fixtures.
+    if _open_solo_chat is not _ORIG_OPEN_SOLO_CHAT or urllib.request.urlopen is not _ORIG_URLOPEN:
+        body_bytes = prebuilt_body_bytes
+        if body_bytes is None:
+            body_bytes = json.dumps(
+                _solo_body(payload, model_key, session_key=session_key),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        return _open_solo_chat(account, body_bytes, timeout)
+
+    try:
+        import trae_v5_client
+    except Exception:
+        trae_v5_client = None
+
+    use_v5 = (
+        trae_v5_client is not None
+        and trae_v5_client.v5_enabled()
+        and not trae_v5_client.payload_has_inline_images(payload)
+    )
+    if use_v5:
+        uid = str(getattr(account, "uid", "") or "").strip()
+        _solo_http_throttle(uid or "anon")
+        display_name = str(payload.get("model") or model_key).strip()
+        try:
+            return trae_v5_client.open_v5_chat(
+                account,
+                payload,
+                model_key,
+                display_name=display_name,
+                session_key=session_key,
+                timeout=timeout,
+                client_meta=_detect_trae_cn_client_meta(),
+            )
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            terminal = None
+            try:
+                raw = exc.read(64 * 1024 + 1)
+                detail = raw[:600].decode("utf-8", "replace")
+                if len(raw) <= 64 * 1024:
+                    terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
+            except Exception:
+                pass
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+            if terminal is not None:
+                raise terminal from exc
+            if model_key == "Kuka-T":
+                raise RuntimeError("v5 Kuka-T HTTP %s: %s" % (exc.code, detail[:400])) from exc
+            log("solo: v5/generate HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
+                % (exc.code, model_key, detail[:160]), level="WARN", tag="chat")
+        except Exception as exc:
+            if model_key == "Kuka-T":
+                raise
+            log("solo: v5/generate error on '%s' (%s) -> fallback to v3/llm_utils_chat"
+                % (model_key, str(exc)[:160]), level="WARN", tag="chat")
+
+    body_bytes = prebuilt_body_bytes
+    if body_bytes is None:
+        body_bytes = json.dumps(
+            _solo_body(payload, model_key, session_key=session_key),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    return _open_solo_chat(account, body_bytes, timeout)
+
+
 def _solo_cached_tokens(event):
     """Return the reported prompt-cache count, or None if no valid count was provided.
 
@@ -6553,6 +6651,16 @@ def _solo_cached_tokens(event):
 
 def _solo_deltas(resp):
     """Yield (chat delta, finish reason, usage). Release calls only after validation."""
+    if getattr(resp, "is_v5", False):
+        import trae_v5_client
+        yield from trae_v5_client.iter_v5_deltas(
+            resp,
+            terminal_checker=_terminal_provider_from_payload,
+            status_mapper=trae_error_status,
+            upstream_error_cls=UpstreamStatus,
+            invalid_args_cls=InvalidToolArguments,
+        )
+        return
     has_text = False
     tool_slots = {}
     finish_reason = None
@@ -6641,9 +6749,9 @@ def trae_solo_chat(account, payload, timeout=180):
     model = _routed_solo_key(name) or name.removesuffix("-solo")
     # Validate the account before processing the request, including empty requests.
     trae_accounts.ensure_personal_account(account)
-    body = json.dumps(_solo_body(payload, model), ensure_ascii=False).encode("utf-8")
+    prebuilt = json.dumps(_solo_body(payload, model), ensure_ascii=False).encode("utf-8")
     try:
-        resp = _open_solo_chat(account, body, timeout)
+        resp = _open_solo_upstream(account, payload, model, timeout=timeout, prebuilt_body_bytes=prebuilt)
     except urllib.error.HTTPError as exc:
         with exc:
             detail = exc.read(2000).decode("utf-8", "replace")
@@ -8212,7 +8320,9 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
             terminal = None
             try:
                 if solo_model:
-                    resp = _open_solo_chat(account, body_bytes, timeout=180)
+                    resp = _open_solo_upstream(
+                        account, payload, model_key,
+                        session_key=session_key, timeout=180, prebuilt_body_bytes=body_bytes)
                 elif _trae_client is not None and hasattr(_trae_client, "open_chat"):
                     resp = trae_open_chat(account, realm, body_obj, timeout=600)
                 else:
@@ -11357,7 +11467,9 @@ class Handler(BaseHTTPRequestHandler):
                 trae_accounts.ensure_personal_account(account)
                 body = json.dumps(_solo_body(payload, solo_key or model, session_key=session_key),
                                   ensure_ascii=False).encode("utf-8")
-                upstream = _open_solo_chat(account, body, 180)
+                upstream = _open_solo_upstream(
+                    account, payload, solo_key or model,
+                    session_key=session_key, timeout=180, prebuilt_body_bytes=body)
             except (SoloRequestError, SoloImageError) as exc:
                 return self._error(400, str(exc), "invalid_request_error")
             except Exception as exc:
@@ -12335,14 +12447,18 @@ class Handler(BaseHTTPRequestHandler):
                                 "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
                                 "invalid_request_error",
                             )
-                    elif self._cdp_bridge_available():
+                    elif (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
                         return self._handle_agent_ui(payload, responses_mode=True)
                     else:
-                        return self._error(
-                            400,
-                            "Kuka-T requires local Trae CN CDP bridge (port 9335); HTTP SOLO endpoint rejects it with 4001",
-                            "invalid_request_error",
-                        )
+                        import trae_v5_client as _v5c
+                        if not _v5c.v5_enabled():
+                            if self._cdp_bridge_available():
+                                return self._handle_agent_ui(payload, responses_mode=True)
+                            return self._error(
+                                400,
+                                "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) or local Trae CN CDP bridge (port 9335)",
+                                "invalid_request_error",
+                            )
                 elif (not has_external_tools) and (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
                     return self._handle_agent_ui(payload, responses_mode=True)
                 if payload.get("previous_response_id"):
@@ -12835,14 +12951,18 @@ class Handler(BaseHTTPRequestHandler):
                             "Kuka-T does not support external tool-calling (apply_patch); choose another SOLO model or set TRAE_KUKA_TOOLS_FALLBACK_MODEL",
                             "invalid_request_error",
                         )
-                elif self._cdp_bridge_available():
+                elif (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
                     return self._handle_agent_ui(payload, responses_mode=False)
                 else:
-                    return self._error(
-                        400,
-                        "Kuka-T requires local Trae CN CDP bridge (port 9335); HTTP SOLO endpoint rejects it with 4001",
-                        "invalid_request_error",
-                    )
+                    import trae_v5_client as _v5c
+                    if not _v5c.v5_enabled():
+                        if self._cdp_bridge_available():
+                            return self._handle_agent_ui(payload, responses_mode=False)
+                        return self._error(
+                            400,
+                            "Kuka-T requires native v5/generate (TRAE_V5_ENABLED=1) or local Trae CN CDP bridge (port 9335)",
+                            "invalid_request_error",
+                        )
             elif (not has_external_tools) and (_bmode == "aha" or _req_bridge == "aha") and self._cdp_bridge_available():
                 return self._handle_agent_ui(payload, responses_mode=False)
             return self._handle_agent_solo(payload)

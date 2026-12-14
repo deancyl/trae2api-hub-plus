@@ -501,7 +501,7 @@ def build_codex_desktop_catalog(models, base_instructions=None):
             rate = m.get("price_factor")
         badge = str(m.get("rate_label") or _fmt_rate_badge(rate) or "").strip()
         if mid == "Kuka-T":
-            badge = (badge + " · 仅纯对话/9335") if badge else "仅纯对话/9335"
+            badge = (badge + " · 纯对话/V5直连") if badge else "纯对话/V5直连"
         display_name = "%s [%s]" % (mid, badge) if badge else mid
         ctx_label = ("%dK" % (ctx_win // 1000)) if ctx_win < 1000000 else ("%.2fM" % (ctx_win / 1000000.0))
         rate_desc = ("倍率 %s" % badge) if badge else "Trae 网关模型"

@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+"""Native Trae CN v5/generate HTTP client for trae2api-hub (v1.13.0).
+
+Replaces legacy /api/agent/v3/llm_utils_chat as the primary CN SOLO transport:
+  - Uses POST https://trae-api-cn.mchost.guru/api/agent/v5/generate with
+    X-Harness: true and X-Trae-Request-ID.
+  - Populates real task preview and exact model name in Trae CN billing details.
+  - Registers external OpenAI/Codex tools via run_context.capabilities.mcp_tools
+    (agent_type="solo_agent_lite", defer_loading=False) with bijective name
+    mapping so Codex Desktop's local harness works 100% natively.
+  - Injects system/developer instructions via base_render_context.raw_rules.
+  - Unlocks Kuka-T over pure HTTP (agent_type="solo_agent", no 9335 bridge).
+  - Maintains an in-memory LRU V5SessionStore for context_id + history_id_list
+    multi-turn and tool_results continuations.
+"""
+
+from collections import OrderedDict
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+V5_GENERATE_URL = "https://trae-api-cn.mchost.guru/api/agent/v5/generate"
+V5_MCP_SERVER_NAME = "codex"
+V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
+V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
+
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_]+")
+_NON_TOOL_V5_AGENT_ONLY = {"Kuka-T"}
+
+
+def v5_enabled():
+    """Return True unless explicitly disabled via TRAE_V5_ENABLED=0/off/false."""
+    raw = str(os.environ.get("TRAE_V5_ENABLED", "1")).strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def _extract_text_content(content):
+    """Extract plain text from string or OpenAI multimodal content list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                t = item.get("text")
+                if isinstance(t, str) and t:
+                    parts.append(t)
+                elif item.get("type") in ("input_text", "output_text") and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def payload_has_inline_images(payload):
+    """Return True if any message in payload carries inline image parts."""
+    if not isinstance(payload, dict):
+        return False
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            ptype = str(part.get("type") or "").strip().lower()
+            if ptype in ("image_url", "input_image", "image"):
+                return True
+            if "image_url" in part:
+                return True
+    return False
+
+
+def _deterministic_oid(seed):
+    """Generate a deterministic 24-hex Mongo ObjectId-like conversation_id."""
+    return hashlib.sha256(str(seed).encode("utf-8")).hexdigest()[:24]
+
+
+def _normalize_session_key(session_key):
+    if session_key is None:
+        return ""
+    if isinstance(session_key, (tuple, list)):
+        return "|".join(str(x) for x in session_key if x is not None)
+    return str(session_key).strip()
+
+
+def _sanitize_tool_name(orig_name, used_safe):
+    """Map arbitrary OpenAI/Codex tool name to a safe MCP tool identifier."""
+    base = _SAFE_NAME_RE.sub("_", str(orig_name or "tool")).strip("_") or "tool"
+    if len(base) > 48:
+        h = hashlib.sha1(str(orig_name).encode("utf-8")).hexdigest()[:6]
+        base = base[:41] + "_" + h
+    cand = base
+    n = 2
+    while cand in used_safe:
+        cand = "%s_%d" % (base[:44], n)
+        n += 1
+    used_safe.add(cand)
+    return cand
+
+
+def build_mcp_capabilities(tools):
+    """Convert OpenAI/Responses tool definitions into v5 capabilities + bijective maps.
+
+    Returns (capabilities_dict, orig_to_full, full_to_orig).
+    """
+    if not tools or not isinstance(tools, list):
+        return None, {}, {}
+    orig_to_full = {}
+    full_to_orig = {}
+    used_safe = set()
+    mcp_tool_defs = []
+    tool_names = []
+    avail_list = []
+
+    for item in tools:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else item
+        orig_name = str(fn.get("name") or "").strip()
+        if not orig_name or orig_name in orig_to_full:
+            continue
+        safe = _sanitize_tool_name(orig_name, used_safe)
+        full_label = V5_MCP_PREFIX + safe
+        orig_to_full[orig_name] = full_label
+        full_to_orig[full_label] = orig_name
+        # Also map bare safe name in case model omits prefix
+        full_to_orig.setdefault(safe, orig_name)
+
+        desc = str(fn.get("description") or "").strip()
+        params = fn.get("parameters")
+        if not isinstance(params, dict):
+            params = {"type": "object", "properties": {}}
+        try:
+            schema_str = json.dumps(params, ensure_ascii=False)
+        except Exception:
+            schema_str = '{"type":"object","properties":{}}'
+
+        mcp_tool_defs.append({
+            "name": safe,
+            "label": safe,
+            "full_label": full_label,
+            "description": desc,
+            "input_schema": schema_str,
+        })
+        tool_names.append(safe)
+        avail_list.append(full_label)
+
+    if not mcp_tool_defs:
+        return None, {}, {}
+
+    caps = {
+        "available_tool_list": avail_list,
+        "mcp_tool_names": {V5_MCP_SERVER_NAME: tool_names},
+        "mcp_tools": [{
+            "server_name": V5_MCP_SERVER_NAME,
+            "server_label": V5_MCP_SERVER_NAME,
+            "defer_loading": False,
+            "tools": mcp_tool_defs,
+        }],
+    }
+    return caps, orig_to_full, full_to_orig
+
+
+def restore_tool_name(name, full_to_orig):
+    """Restore an upstream MCP tool name back to the original OpenAI/Codex name."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    if isinstance(full_to_orig, dict):
+        if raw in full_to_orig:
+            return full_to_orig[raw]
+        stripped = raw.removeprefix(V5_MCP_PREFIX)
+        if stripped in full_to_orig:
+            return full_to_orig[stripped]
+    return raw.removeprefix(V5_MCP_PREFIX) if raw.startswith(V5_MCP_PREFIX) else raw
+
+
+def _split_system_and_turns(messages):
+    """Separate system/developer prompts from conversation turns."""
+    sys_parts = []
+    turns = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "").strip().lower()
+        if role in ("system", "developer"):
+            txt = _extract_text_content(msg.get("content")).strip()
+            if txt:
+                sys_parts.append(txt)
+        else:
+            turns.append(msg)
+    return "\n\n".join(sys_parts), turns
+
+
+def _format_history_bootstrap(turns):
+    """Compress prior turns into a concise transcript block for stateless recovery."""
+    lines = []
+    for msg in turns:
+        role = str(msg.get("role") or "user").strip().lower()
+        if role == "assistant":
+            txt = _extract_text_content(msg.get("content")).strip()
+            tcs = msg.get("tool_calls") or []
+            if txt:
+                lines.append("Assistant: " + txt)
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = fn.get("name") or tc.get("name") or "tool"
+                tc_args = fn.get("arguments") or "{}"
+                lines.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", str(tc_args)[:800]))
+        elif role == "tool":
+            tc_id = msg.get("tool_call_id") or ""
+            txt = _extract_text_content(msg.get("content")).strip()
+            lines.append("Tool(%s): %s" % (tc_id, txt[:2000]))
+        else:
+            txt = _extract_text_content(msg.get("content")).strip()
+            if txt:
+                lines.append("User: " + txt)
+    joined = "\n\n".join(lines)
+    if len(joined) > 60000:
+        joined = "...(earlier history truncated)...\n\n" + joined[-60000:]
+    return joined
+
+
+class V5SessionState:
+    """Cached server-side state for one v5/generate conversation."""
+
+    __slots__ = (
+        "key", "conversation_id", "context_id", "history_id_list",
+        "user_message_id", "agent_run_id", "pending_tool_calls",
+        "orig_to_full", "full_to_orig", "turn_count", "updated_at",
+    )
+
+    def __init__(self, key, conversation_id):
+        self.key = key
+        self.conversation_id = conversation_id
+        self.context_id = ""
+        self.history_id_list = []
+        self.user_message_id = ""
+        self.agent_run_id = ""
+        self.pending_tool_calls = {}  # tool_call_id -> mapped_full_label
+        self.orig_to_full = {}
+        self.full_to_orig = {}
+        self.turn_count = 0
+        self.updated_at = time.time()
+
+
+class V5SessionStore:
+    """Thread-safe LRU store for v5/generate sessions with tool_call_id lookup."""
+
+    def __init__(self, max_entries=256, ttl_sec=7200):
+        self._lock = threading.Lock()
+        self._max = max_entries
+        self._ttl = ttl_sec
+        self._by_key = OrderedDict()
+        self._by_tcid = {}  # tool_call_id -> state.key
+
+    def _evict_locked(self, now):
+        expired = [k for k, st in self._by_key.items() if now - st.updated_at > self._ttl]
+        for k in expired:
+            self._remove_key_locked(k)
+        while len(self._by_key) > self._max:
+            old_k, _ = self._by_key.popitem(last=False)
+            self._clean_tcids_for_key_locked(old_k)
+
+    def _clean_tcids_for_key_locked(self, key):
+        stale = [tid for tid, k in self._by_tcid.items() if k == key]
+        for tid in stale:
+            self._by_tcid.pop(tid, None)
+
+    def _remove_key_locked(self, key):
+        self._by_key.pop(key, None)
+        self._clean_tcids_for_key_locked(key)
+
+    def get(self, key):
+        if not key:
+            return None
+        now = time.time()
+        with self._lock:
+            self._evict_locked(now)
+            st = self._by_key.get(key)
+            if st is not None:
+                self._by_key.move_to_end(key)
+            return st
+
+    def find_by_tool_call_ids(self, tcids):
+        if not tcids:
+            return None
+        now = time.time()
+        with self._lock:
+            self._evict_locked(now)
+            for tid in tcids:
+                k = self._by_tcid.get(tid)
+                if k and k in self._by_key:
+                    st = self._by_key[k]
+                    self._by_key.move_to_end(k)
+                    return st
+            return None
+
+    def put(self, state):
+        now = time.time()
+        state.updated_at = now
+        with self._lock:
+            self._by_key[state.key] = state
+            self._by_key.move_to_end(state.key)
+            for tid in state.pending_tool_calls:
+                self._by_tcid[tid] = state.key
+            self._evict_locked(now)
+
+    def clear(self):
+        with self._lock:
+            self._by_key.clear()
+            self._by_tcid.clear()
+
+
+SESSION_STORE = V5SessionStore()
+
+
+def _trailing_tool_messages(turns):
+    """Return the contiguous trailing list of role=='tool' messages."""
+    out = []
+    for msg in reversed(turns):
+        if str(msg.get("role") or "").strip().lower() == "tool":
+            out.append(msg)
+        else:
+            break
+    out.reverse()
+    return out
+
+
+def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None):
+    """Build a /api/agent/v5/generate JSON request body and session metadata.
+
+    Returns (body_dict, state_obj, full_to_orig, meta_dict).
+    """
+    store = store if store is not None else SESSION_STORE
+    uid = str(getattr(account, "uid", "") or "anon").strip()
+    norm_skey = _normalize_session_key(session_key)
+    cache_key = "%s::%s::%s" % (uid, norm_skey, model_key) if norm_skey else ""
+
+    sys_prompt, turns = _split_system_and_turns(payload.get("messages") or [])
+    if not turns:
+        raise ValueError("v5/generate requires at least one non-system message")
+
+    trailing_tools = _trailing_tool_messages(turns)
+    trailing_tcids = [str(m.get("tool_call_id") or "").strip() for m in trailing_tools if m.get("tool_call_id")]
+
+    # Locate existing session state (by session_key or by pending tool_call_id)
+    state = store.get(cache_key) if cache_key else None
+    if state is None and trailing_tcids:
+        state = store.find_by_tool_call_ids(trailing_tcids)
+
+    # Case 1: Tool-results continuation on an active context_id
+    if (
+        state is not None
+        and state.context_id
+        and state.history_id_list
+        and trailing_tools
+        and any(tid in state.pending_tool_calls for tid in trailing_tcids)
+    ):
+        results = []
+        for m in trailing_tools:
+            tid = str(m.get("tool_call_id") or "").strip()
+            mapped_name = state.pending_tool_calls.get(tid) or ""
+            if not mapped_name and m.get("name"):
+                mapped_name = state.orig_to_full.get(str(m["name"]), str(m["name"]))
+            txt = _extract_text_content(m.get("content"))
+            is_err = bool(m.get("is_error"))
+            results.append({
+                "tool_call_id": tid,
+                "tool_name": mapped_name,
+                "status": "error" if is_err else "success",
+                "content": txt,
+                "output": txt,
+            })
+        body = {
+            "context_id": state.context_id,
+            "history_id_list": list(state.history_id_list),
+            "turn": {
+                "session_id": state.conversation_id,
+                "conversation_id": state.conversation_id,
+                "user_message_id": state.user_message_id or str(uuid.uuid4()),
+                "agent_run_id": state.agent_run_id or str(uuid.uuid4()),
+            },
+            "input": {
+                "tool_results": {
+                    "results": results,
+                }
+            },
+        }
+        return body, state, dict(state.full_to_orig), {"mode": "tool_results", "turn_count": len(turns)}
+
+    # Case 2: Follow-up user message on an active context_id (exactly +1 new user turn)
+    last_role = str(turns[-1].get("role") or "").strip().lower()
+    if (
+        state is not None
+        and state.context_id
+        and state.history_id_list
+        and last_role == "user"
+        and state.turn_count > 0
+        and len(turns) == state.turn_count + 2  # previous turns + assistant + new user
+    ):
+        umid = str(uuid.uuid4())
+        arid = str(uuid.uuid4())
+        state.user_message_id = umid
+        state.agent_run_id = arid
+        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+        body = {
+            "context_id": state.context_id,
+            "history_id_list": list(state.history_id_list),
+            "turn": {
+                "session_id": state.conversation_id,
+                "conversation_id": state.conversation_id,
+                "user_message_id": umid,
+                "agent_run_id": arid,
+            },
+            "input": {
+                "user_message": {
+                    "messages": [{"type": "text", "text_content": user_txt}],
+                }
+            },
+        }
+        return body, state, dict(state.full_to_orig), {"mode": "user_followup", "turn_count": len(turns)}
+
+    # Case 3: Fresh v5 context (Turn 1 OR stateless/restarted transcript bootstrap)
+    override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
+    if override_cid:
+        conv_id = override_cid
+    elif cache_key:
+        conv_id = _deterministic_oid(cache_key)
+    else:
+        conv_id = uuid.uuid4().hex[:24]
+
+    eff_key = cache_key or ("ephem::%s::%s::%s" % (uid, model_key, conv_id))
+    new_state = V5SessionState(eff_key, conv_id)
+    umid = str(uuid.uuid4())
+    arid = str(uuid.uuid4())
+    new_state.user_message_id = umid
+    new_state.agent_run_id = arid
+
+    caps, orig_to_full, full_to_orig = build_mcp_capabilities(payload.get("tools"))
+    new_state.orig_to_full = orig_to_full
+    new_state.full_to_orig = full_to_orig
+
+    # Build raw_rules from system/developer instructions + optional history bootstrap
+    raw_rules = []
+    if sys_prompt:
+        raw_rules.append({
+            "file_path": "SYSTEM_INSTRUCTIONS.md",
+            "content": sys_prompt,
+            "rule_type": "always_apply",
+        })
+
+    if len(turns) == 1 and last_role == "user":
+        user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
+    elif last_role == "user":
+        prior = _format_history_bootstrap(turns[:-1])
+        if prior:
+            raw_rules.append({
+                "file_path": "CONVERSATION_HISTORY.md",
+                "content": "Prior conversation context (continue seamlessly from here):\n\n" + prior,
+                "rule_type": "always_apply",
+            })
+        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+    else:
+        # Rare stateless call ending in tool/assistant without cached context_id
+        prior = _format_history_bootstrap(turns)
+        raw_rules.append({
+            "file_path": "CONVERSATION_HISTORY.md",
+            "content": "Prior conversation and latest tool outputs:\n\n" + prior,
+            "rule_type": "always_apply",
+        })
+        user_txt = "Continue based on the latest tool outputs above."
+
+    agent_type = "solo_agent" if model_key in _NON_TOOL_V5_AGENT_ONLY else "solo_agent_lite"
+    run_context = {
+        "agent": {
+            "agent_type": agent_type,
+            "config_name": model_key,
+            "model_name": str(display_name or model_key),
+        },
+    }
+    if raw_rules:
+        run_context["base_render_context"] = {"raw_rules": raw_rules}
+    if caps is not None and agent_type != "solo_agent":
+        run_context["capabilities"] = caps
+
+    body = {
+        "history_id_list": [],
+        "turn": {
+            "session_id": conv_id,
+            "conversation_id": conv_id,
+            "user_message_id": umid,
+            "agent_run_id": arid,
+        },
+        "input": {
+            "user_message": {
+                "messages": [{"type": "text", "text_content": user_txt}],
+            }
+        },
+        "run_context": run_context,
+    }
+    return body, new_state, full_to_orig, {"mode": "fresh", "turn_count": len(turns)}
+
+
+def build_v5_headers(account, client_meta=None):
+    """Build Trae CN v5/generate HTTP headers aligned with local client identity."""
+    token = str(getattr(account, "token", "") or "").strip()
+    if not token:
+        raise RuntimeError("account access token is empty")
+    uid = str(getattr(account, "uid", "") or "").strip()
+    extra = getattr(account, "extra", None) or {}
+    dev_info = extra.get("deviceInfo") if isinstance(extra.get("deviceInfo"), dict) else {}
+
+    real_dev = ""
+    real_mid = ""
+    fallback_dev, fallback_mid = uid, ""
+    try:
+        import trae_fingerprint as _fp
+        fallback_dev = _fp.trae_device_id(uid)
+        fallback_mid = _fp.trae_machine_id(uid)
+        loc = _fp.read_local_trae_identity()
+        if loc and str(loc.get("user_id") or "") == uid:
+            real_dev = str(loc.get("device_id") or "").strip()
+            real_mid = str(loc.get("machine_id") or "").strip()
+    except Exception:
+        pass
+
+    dev = str(extra.get("device_id") or real_dev or os.environ.get("TRAE_DEVICE_ID") or fallback_dev).strip()
+    mid = str(extra.get("machine_id") or real_mid or os.environ.get("TRAE_MACHINE_ID") or fallback_mid).strip()
+
+    meta = client_meta if isinstance(client_meta, dict) else {}
+    ide_ver = str(meta.get("ide_version") or "3.4.36").strip()
+    ver_code = str(meta.get("version_code") or "20260820").strip()
+    ua = str(meta.get("ua") or ("Trae/%s" % ide_ver)).strip()
+    os_ver = str(dev_info.get("os_version") or "Windows 11 Pro").strip()
+    dev_type = str(dev_info.get("os_name") or "windows").strip().lower()
+
+    headers = {
+        "Accept": "text/event-stream",
+        "Content-Type": "application/json",
+        "User-Agent": ua,
+        "Authorization": "Cloud-IDE-JWT " + token,
+        "X-Cloudide-Token": token,
+        "X-Ide-Token": token,
+        "X-Uid": uid,
+        "X-Machine-Id": mid,
+        "X-Device-Id": dev,
+        "X-App-Id": V5_APP_ID,
+        "X-App-Version": ide_ver,
+        "X-Ide-Version": ide_ver,
+        "X-Ide-Version-Code": ver_code,
+        "X-App-Version-Code": ver_code,
+        "X-Ide-Version-Type": "stable",
+        "X-Device-Type": dev_type,
+        "X-OS-Version": os_ver,
+        "Request-Traffic-Type": "prod",
+        "X-Trae-Request-ID": str(uuid.uuid4()),
+        "X-Harness": "true",
+    }
+    if dev_info.get("device_model"):
+        headers["X-Device-Brand"] = str(dev_info["device_model"]).strip()
+    return headers
+
+
+class V5StreamResponse:
+    """Wrapper around urllib HTTPResponse carrying v5 session & tool-map metadata."""
+
+    is_v5 = True
+
+    def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None):
+        self.raw_resp = raw_resp
+        self.state = state
+        self.full_to_orig = full_to_orig or {}
+        self.turn_count = turn_count
+        self.store = store if store is not None else SESSION_STORE
+
+    def close(self):
+        try:
+            self.raw_resp.close()
+        except Exception:
+            pass
+
+    def __iter__(self):
+        return iter(self.raw_resp)
+
+
+def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
+                 timeout=180, client_meta=None, store=None):
+    """Open a streaming POST /api/agent/v5/generate request."""
+    body, state, full_to_orig, meta = build_v5_request(
+        account, payload, model_key,
+        display_name=display_name, session_key=session_key, store=store,
+    )
+    headers = build_v5_headers(account, client_meta=client_meta)
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
+    raw_resp = urllib.request.urlopen(req, timeout=timeout)
+    return V5StreamResponse(raw_resp, state, full_to_orig, meta.get("turn_count", 0), store=store)
+
+
+def _normalize_tool_args(acc_args, last_chunk):
+    """Return a valid JSON string for accumulated tool arguments."""
+    text = str(acc_args or "").strip()
+    if not text:
+        return "{}"
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, ensure_ascii=False)
+    except Exception:
+        pass
+    last = str(last_chunk or "").strip()
+    if last and last != text:
+        try:
+            parsed = json.loads(last)
+            if isinstance(parsed, dict):
+                return json.dumps(parsed, ensure_ascii=False)
+        except Exception:
+            pass
+    raise ValueError("invalid tool arguments JSON: %s" % text[:160])
+
+
+def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
+                   upstream_error_cls=RuntimeError, invalid_args_cls=ValueError):
+    """Parse /api/agent/v5/generate SSE into (delta, finish_reason, usage) tuples.
+
+    Matches trae_proxy._solo_deltas() contract 1:1.
+    """
+    has_text = False
+    tool_slots = {}  # index -> {id, mapped_name, name, args, last_chunk}
+    finish_reason = None
+    usage = None
+    cached_tokens = None
+
+    state = getattr(v5_resp, "state", None)
+    full_to_orig = getattr(v5_resp, "full_to_orig", None) or {}
+    store = getattr(v5_resp, "store", None)
+    turn_count = getattr(v5_resp, "turn_count", 0)
+
+    cur_event = ""
+    for raw_line in v5_resp:
+        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+        if not line:
+            continue
+        if line.startswith("event:"):
+            cur_event = line[6:].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        raw_data = line[5:].strip()
+        if raw_data == "[DONE]":
+            finish_reason = finish_reason or "stop"
+            break
+        try:
+            obj = json.loads(raw_data)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        if cur_event == "context_config":
+            cid = str(obj.get("context_id") or "").strip()
+            if cid and state is not None:
+                state.context_id = cid
+            continue
+
+        if cur_event == "history":
+            hist = obj.get("history") if isinstance(obj.get("history"), dict) else {}
+            hid = str(hist.get("history_id") or "").strip()
+            if hid and state is not None and hid not in state.history_id_list:
+                state.history_id_list.append(hid)
+            continue
+
+        if cur_event == "error" or obj.get("error"):
+            if callable(terminal_checker):
+                term = terminal_checker(obj)
+                if term is not None:
+                    raise term
+            code = obj.get("code")
+            msg = obj.get("message") or obj.get("msg") or str(obj.get("error") or "v5 error")
+            if callable(status_mapper):
+                st, _, _ = status_mapper(code, msg)
+                raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
+            raise upstream_error_cls(502, "v5 error %s: %s" % (code, msg))
+
+        if cur_event == "reasoning_delta":
+            chunk = obj.get("delta")
+            if isinstance(chunk, str) and chunk:
+                yield {"reasoning_content": chunk}, None, None
+            continue
+
+        if cur_event == "output_text_delta":
+            chunk = obj.get("delta")
+            if isinstance(chunk, str) and chunk:
+                has_text = True
+                yield {"content": chunk}, None, None
+            continue
+
+        if cur_event == "tool_call_delta":
+            try:
+                idx = int(obj.get("index") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            slot = tool_slots.setdefault(idx, {
+                "id": "", "mapped_name": "", "name": "", "args": "", "last_chunk": "",
+            })
+            if obj.get("tool_call_id"):
+                slot["id"] = str(obj["tool_call_id"]).strip()
+            if obj.get("tool_name"):
+                mapped = str(obj["tool_name"]).strip()
+                slot["mapped_name"] = mapped
+                slot["name"] = restore_tool_name(mapped, full_to_orig)
+            frag = obj.get("arguments_delta")
+            if isinstance(frag, str) and frag:
+                slot["args"] += frag
+                slot["last_chunk"] = frag
+            continue
+
+        if cur_event == "token_usage":
+            try:
+                pt = int(obj.get("prompt_tokens") or 0)
+                ct = int(obj.get("completion_tokens") or 0)
+                tt = int(obj.get("total_tokens") or (pt + ct))
+                usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
+                cr = obj.get("cache_read_input_tokens")
+                if isinstance(cr, int) and cr >= 0:
+                    cached_tokens = cr
+            except (TypeError, ValueError):
+                pass
+            continue
+
+        if cur_event == "request_completion":
+            fr = str(obj.get("finish_reason") or "stop").strip()
+            if fr:
+                finish_reason = fr
+            break
+
+    # Persist updated v5 session state for subsequent turns
+    if state is not None and state.context_id and state.history_id_list and store is not None:
+        state.turn_count = turn_count
+        state.pending_tool_calls = {}
+        for _, slot in sorted(tool_slots.items()):
+            if slot["id"]:
+                state.pending_tool_calls[slot["id"]] = slot["mapped_name"] or slot["name"]
+        store.put(state)
+
+    if tool_slots:
+        calls = []
+        for idx, slot in sorted(tool_slots.items()):
+            tc_id = slot["id"] or ("call_" + uuid.uuid4().hex[:24])
+            tc_name = slot["name"] or restore_tool_name(slot["mapped_name"], full_to_orig)
+            try:
+                norm_args = _normalize_tool_args(slot["args"], slot["last_chunk"])
+            except ValueError as exc:
+                raise invalid_args_cls() from exc
+            calls.append({
+                "index": idx,
+                "id": tc_id,
+                "type": "function",
+                "function": {"name": tc_name, "arguments": norm_args},
+            })
+        yield {"tool_calls": calls}, None, None
+        finish_reason = "tool_calls"
+    elif has_text:
+        finish_reason = finish_reason or "stop"
+    else:
+        raise upstream_error_cls(502, "v5/generate returned empty content")
+
+    yield {}, finish_reason, None
+    if usage is not None:
+        if cached_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        yield None, None, usage

@@ -1,7 +1,7 @@
 # Trae2API-Hub — 国际版、国内版双区多账号网关中枢
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.12.4_(Fork)-2496ED?style=flat-square" alt="Version 1.12.4">
+  <img src="https://img.shields.io/badge/Release-v1.13.0_(Fork)-2496ED?style=flat-square" alt="Version 1.13.0">
   <img src="https://img.shields.io/badge/Upstream-v1.11.0-64748B?style=flat-square" alt="Upstream v1.11.0">
   <img src="https://img.shields.io/badge/Python-3.11+-blue.svg?style=flat-square" alt="Python">
   <img src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square" alt="OpenAI API">
@@ -13,8 +13,8 @@
 
 **Trae2API-Hub** 把 Trae **国际版**与**国内版**的原生模型服务封装成标准 **OpenAI 兼容 API**，支持 Chat Completions、Responses（Codex / Claude Code）与 Anthropic Messages。项目提供双区账号池、自动换区、模型目录、流式推理、工具调用，以及一套完整的 Web 监控看板。
 
-> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.12.4）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
-> 重点围绕 **Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、策略 1 双轨自动分流（加固 HTTP SOLO + 纯 Python `ahaIpc` 桥接）、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.12.4）](#-fork-演进说明v1120--v1124架构思路对比与-todo)。
+> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.13.0）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
+> 重点围绕 **原生纯 HTTP `v5/generate` 引擎（彻底解决账单消耗明细项目/模型空白 + 100% 保留 Codex 工具链 + 纯 HTTP 直连 `Kuka-T`）、Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.13.0）](#-fork-演进说明v1120--v1130架构思路对比与-todo)。
 >
 > **1.1.5 的核心变化：模型状态更准确。** 官方客户端可用、但网关 raw_chat 未接入的模型标为「仅 App」，不再误显示为「不可用」；同 Key 模型行自动去重。 看板现在直接读取 Trae v2 entitlement 的 usage_summary，并同时展示国内版与国际版账号。 看板检测到新版本后会显示顶部徽标与「一键更新」按钮，点击即可下载、备份、替换并自动重启。
 >
@@ -443,9 +443,9 @@ python _diag_gateway.py --chat
 
 ---
 
-## 🔥 Fork 演进说明（v1.12.0 → v1.12.4）：架构思路、对比与 TODO
+## 🔥 Fork 演进说明（v1.12.0 → v1.13.0）：架构思路、对比与 TODO
 
-本分支基于上游 `v1.11.0` 围绕 **Codex Desktop 深度兼容、低风控防检测、高可靠 Windows 桌面常驻运维** 完成了 5 个连续迭代：
+本分支基于上游 `v1.11.0` 围绕 **原生 `v5/generate` 协议破局、Codex Desktop 深度兼容、低风控防检测、高可靠 Windows 桌面常驻运维** 完成了 6 个连续迭代：
 
 | 版本 | 核心演进内容 |
 | :--- | :--- |
@@ -454,6 +454,7 @@ python _diag_gateway.py --chat
 | **v1.12.2** | Windows 原生零依赖系统托盘（`tools/tray/Trae2APIHubTray.cs` + `build_tray.ps1`），内置 Win32 顶级无父消息窗体、`TaskbarCreated` 与电源唤醒重注册、实时状态圆点图标及右键全功能运维菜单 |
 | **v1.12.3** | 独立看板窗口追加 `--disable-extensions` 等参数彻底禁止加载浏览器扩展插件；升级 `trae_ui_agent.mjs` 快速诊断 `no_editor` 与官方排队提示透传 |
 | **v1.12.4** | `trae_fingerprint.py` 实现零硬编码本机真实身份解密（`storage.json` + `aha/TinyStorage` + `workspaceStorage`），彻底打通 `ahaIpc`（实测 `code=0`）；新增纯 Python 标准库 `trae_cdp_bridge.py`；落地**策略 1 双轨自动分流**与 `not payload.get("tools")` 门禁，100% 保留 Codex 自带 harness；托盘新增一键启动 9335 调试桥接入口 |
+| **v1.13.0** | **重大协议跃迁**：新增 `trae_v5_client.py` 全面接入官方原生 **`POST /api/agent/v5/generate`**（`X-Harness: true` + `X-Trae-Request-ID`）纯 HTTP 引擎：① 彻底解决 Trae CN 账单「消耗明细」项目名称空白与模型 `—` 问题；② 通过 `solo_agent_lite` + `capabilities.mcp_tools`（`defer_loading: false`）+ `raw_rules` + LRU `context_id`/`history_id_list`/`tool_results` 会话续接，**100% 保留 Codex Desktop 原生工具链**；③ **纯 HTTP 直连解锁 `Kuka-T`**（`solo_agent`），不再强依赖 9335 桥接；④ 修复 Codex `view_image` 在 `role: "tool"` 返回图片触发 `SOLO images are supported only in user messages` 的问题；保留 `v3/llm_utils_chat` 自动降级与 `TRAE_V5_ENABLED=0` 一键回滚 |
 
 ### 一、核心变动思路详解
 
@@ -481,14 +482,14 @@ python _diag_gateway.py --chat
 
 ---
 
-### 二、原版（v1.11.0）与本 Fork 版（v1.12.4）利弊对比
+### 二、原版（v1.11.0）与本 Fork 版（v1.13.0）利弊对比
 
-| 维度 | 原版（v1.11.0） | 本 Fork 版（v1.12.4） |
+| 维度 | 原版（v1.11.0） | 本 Fork 版（v1.13.0） |
 | :--- | :--- | :--- |
 | **跨平台与轻量度** | **优势**：纯 Python 跨平台，Docker/Linux/macOS 开箱即用，代码改动面小 | **取舍**：核心网关依然 100% 跨平台，但新增的托盘伴侣与 VBS 启动器面向 **Windows 桌面端深度定制** |
 | **防检测与指纹一致性** | **劣势**：SOLO 头硬编码 `antigravity-cockpit-tools`、`Trae/0.1.61`、`X-App-Version: default`，与本机客户端指纹严重冲突 | **优势**：清除第三方标识，自动同步本机 `product.json` 与 `TinyStorage` / `storage.json` 真实设备指纹，同任务复用 24 位 hex `session_id` 并带并发节流 |
 | **Codex Desktop 体验** | **劣势**：仅提供基础 `/v1/responses` 兼容，无倍率目录、未标注 `Kuka-T` 边界，开启 9335 时带 `tools` 请求会被误截胡 | **优势**：一键生成 24 模型带倍率 Codex Catalog，`not payload.get("tools")` 硬门禁 100% 保护 Codex 自带 harness |
-| **`ahaIpc` / `Kuka-T` 可用性** | **劣势**：`aha_packet.json` 硬编码异主身份导致 `ahaIpc` 必报 `500`；依赖外部 `node.exe` | **优势**：纯 Python 标准库零硬编码动态解密身份，实测 `ahaIpc` 返回 `code=0`，失败自动降级 `cdp-dom` 并识别排队横幅 |
+| **`ahaIpc` / `Kuka-T` 与账单归因** | **劣势**：`v3/llm_utils_chat` 账单全为空白与 `—`；`Kuka-T` 报 `4001`；`aha_packet.json` 硬编码异主身份必报 `500` | **优势**：默认升级至官方原生纯 HTTP **`v5/generate`**，账单完整显示任务名称、`限免` 与精确模型名，**免开 9335 纯 HTTP 直连 `Kuka-T`**，且 100% 保留 Codex `mcp_tools` + `tool_results` 工具链 |
 | **积分刷新与模型池** | **劣势**：缺少活跃惰性校准策略；CN 快照停留在 20 模型，缺失 `MiniMax-M4` 且未透出倍率 | **优势**：零上游本地汇总 + 30 分钟活跃惰性校准；完整覆盖 24 个 CN SOLO 模型并在 API/看板/Codex 全链路展示倍率 |
 | **桌面常驻与运维体验** | **劣势**：批处理启动留有黑框终端，浏览器易加载个人插件，无状态栏快捷入口 | **优势**：零黑框静默常驻 + 原生系统托盘一键运维 + 无插件独立看板窗口 |
 
@@ -507,12 +508,12 @@ python _diag_gateway.py --chat
 
 ### 四、我们的后续 TODO
 
-- [ ] **多账号隔离与主/小号分流策略**：在看板「账号」与「路由编排」中支持为账号打标签（如 `主号-保真` / `小号-Codex`），自动把高并发 Codex HTTP SOLO 流量优先路由至小号池，降低高积分主号在账单中出现大量无项目流水的暴露面。
-- [ ] **Track 1 (`ahaIpc`) 真流式 SSE 增量推送**：将 `trae_cdp_bridge.py` 从当前的 `get_messages` 轮询升级为直接订阅 `ch.on("message")` 的增量 delta 流式回调，进一步降低 `Kuka-T` / `ahaIpc` 首字延迟。
-- [ ] **看板可观测性增强**：在 `usage.jsonl` 与看板「统计 / 最近请求」中显式展示 `transport`（`http_solo` / `aha_ipc` / `cdp_dom` / `http_raw`）分布与官方项目会话占比。
-- [ ] **`ahaIpc` 多会话并发池**：为 `trae_cdp_bridge.py` 增加 `chat_session_id` 池化复用与 2~3 路并发信号量控制，减少频繁 `create_chat_session` 的冷启动开销。
-- [ ] **托盘面板快捷切换模型/桥接模式**：在系统托盘右键菜单中支持直接查看 `9335` 在线状态并一键切换 `TRAE_BRIDGE_MODE`（`auto` / `aha` / `http`）。
-- [ ] **跨平台托盘与文档补全**：为 macOS / Linux 桌面用户提供可选的轻量状态栏伴侣脚本，并持续同步上游 `shuishuipingan/trae2api-hub` 的安全补丁与新模型适配。
+- [x] **原生 `v5/generate` 纯 HTTP 引擎与账单完整归因**（v1.13.0 已完成：解决账单项目/模型空白、100% 保留 Codex 工具链、纯 HTTP 解锁 `Kuka-T`）
+- [x] **Codex `view_image` 工具返回图片兼容**（v1.13.0 已完成：`role: "tool"` 内图片自动提升至尾部 `user` 消息）
+- [ ] **V5 原生内联图片上传支持**：接入 Trae CN 图片上传接口获取 `image_id`，让含内联图片的请求也直接走 `v5/generate` 而无需回退 `v3`
+- [ ] **看板可观测性增强**：在 `usage.jsonl` 与看板「统计 / 最近请求」中显式展示 `transport`（`v5_generate` / `v3_solo` / `aha_ipc` / `http_raw`）分布与 KV Cache 命中率
+- [ ] **多账号隔离与主/小号分流策略**：在看板「账号」与「路由编排」中支持为账号打标签，按任务类型自动分流
+- [ ] **跨平台托盘与文档补全**：为 macOS / Linux 桌面用户提供可选的轻量状态栏伴侣脚本，并持续同步上游 `shuishuipingan/trae2api-hub` 的安全补丁与新模型适配
 
 
 ---

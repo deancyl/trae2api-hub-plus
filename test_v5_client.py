@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Unit tests for trae_v5_client.py (v1.13.0 native v5/generate engine)."""
+
+import json
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trae_v5_client as V5
+import trae_proxy as P
+
+
+def _fake_account(uid="1234567890", token="tok_test"):
+    return SimpleNamespace(uid=uid, token=token, realm="cn", extra={})
+
+
+class FakeStream:
+    def __init__(self, lines):
+        self._lines = [ln.encode("utf-8") if isinstance(ln, str) else ln for ln in lines]
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def close(self):
+        self.closed = True
+
+
+class TestV5ToolMapping(unittest.TestCase):
+    def test_bijective_mapping_and_sanitization(self):
+        tools = [
+            {"type": "function", "function": {"name": "exec_command", "description": "Run cmd", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}},
+            {"type": "function", "function": {"name": "functions.apply-patch", "description": "Patch", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "name": "functions_apply_patch", "description": "Collide", "parameters": {"type": "object", "properties": {}}},
+        ]
+        caps, o2f, f2o = V5.build_mcp_capabilities(tools)
+        self.assertIsNotNone(caps)
+        self.assertEqual(len(caps["mcp_tools"]), 1)
+        self.assertFalse(caps["mcp_tools"][0]["defer_loading"])
+        self.assertEqual(len(caps["mcp_tools"][0]["tools"]), 3)
+        # No collisions in full_label
+        self.assertEqual(len(set(o2f.values())), 3)
+        for orig, full in o2f.items():
+            self.assertEqual(V5.restore_tool_name(full, f2o), orig)
+        # input_schema must be JSON string
+        for t in caps["mcp_tools"][0]["tools"]:
+            parsed = json.loads(t["input_schema"])
+            self.assertEqual(parsed["type"], "object")
+
+
+class TestV5RequestAndStateMachine(unittest.TestCase):
+    def setUp(self):
+        self.store = V5.V5SessionStore(max_entries=16, ttl_sec=600)
+        self.acc = _fake_account()
+
+    def test_first_turn_and_tool_results_and_followup(self):
+        payload1 = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "system", "content": "Always end with [OK]."},
+                {"role": "user", "content": "Call exec_command"},
+            ],
+            "tools": [
+                {"type": "function", "function": {"name": "exec_command", "description": "run", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}},
+            ],
+        }
+        b1, st1, f2o1, m1 = V5.build_v5_request(
+            self.acc, payload1, "minimax-m4", display_name="MiniMax-M4",
+            session_key="codex-thread-1", store=self.store,
+        )
+        self.assertEqual(m1["mode"], "fresh")
+        self.assertEqual(b1["run_context"]["agent"]["agent_type"], "solo_agent_lite")
+        self.assertEqual(b1["run_context"]["agent"]["config_name"], "minimax-m4")
+        self.assertEqual(b1["run_context"]["base_render_context"]["raw_rules"][0]["content"], "Always end with [OK].")
+        self.assertEqual(b1["run_context"]["capabilities"]["available_tool_list"], ["mcp_codex_exec_command"])
+
+        # Simulate Turn 1 SSE returning context_config + history + tool_call_delta + token_usage
+        sse1 = [
+            "event:context_config\n",
+            'data:{"context_id":"ctx_111"}\n',
+            "event:history\n",
+            'data:{"history":{"history_id":"hist_1"}}\n',
+            "event:reasoning_delta\n",
+            'data:{"delta":"Thinking..."}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_abc","tool_name":"mcp_codex_exec_command","arguments_delta":"{\\"cmd\\":\\"dir\\"}"}\n',
+            "event:tool_call_done\n",
+            'data:{"index":0,"tool_call_id":"call_abc","status":"completed"}\n',
+            "event:history\n",
+            'data:{"history":{"history_id":"hist_2"}}\n',
+            "event:token_usage\n",
+            'data:{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cache_read_input_tokens":50}\n',
+            "event:request_completion\n",
+            'data:{"status":"completed","finish_reason":"tool_calls"}\n',
+        ]
+        v5_resp = V5.V5StreamResponse(FakeStream(sse1), st1, f2o1, m1["turn_count"], store=self.store)
+        chunks = list(V5.iter_v5_deltas(v5_resp))
+        # Verify restored tool name, finish_reason, and cached_tokens
+        tc_chunk = [d for d, _, _ in chunks if d and "tool_calls" in d][0]
+        self.assertEqual(tc_chunk["tool_calls"][0]["function"]["name"], "exec_command")
+        self.assertEqual(tc_chunk["tool_calls"][0]["id"], "call_abc")
+        usage_chunk = [u for _, _, u in chunks if u is not None][0]
+        self.assertEqual(usage_chunk["prompt_tokens_details"]["cached_tokens"], 50)
+
+        # Turn 2: Tool result continuation (even with session_key=None, matched via tool_call_id!)
+        payload2 = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "system", "content": "Always end with [OK]."},
+                {"role": "user", "content": "Call exec_command"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call_abc", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"dir"}'}}]},
+                {"role": "tool", "tool_call_id": "call_abc", "content": "file1.txt"},
+            ],
+            "tools": payload1["tools"],
+        }
+        b2, st2, _, m2 = V5.build_v5_request(
+            self.acc, payload2, "minimax-m4", display_name="MiniMax-M4",
+            session_key=None, store=self.store,
+        )
+        self.assertEqual(m2["mode"], "tool_results")
+        self.assertEqual(b2["context_id"], "ctx_111")
+        self.assertEqual(b2["history_id_list"], ["hist_1", "hist_2"])
+        self.assertNotIn("run_context", b2)
+        res0 = b2["input"]["tool_results"]["results"][0]
+        self.assertEqual(res0["tool_call_id"], "call_abc")
+        self.assertEqual(res0["tool_name"], "mcp_codex_exec_command")
+        self.assertEqual(res0["status"], "success")
+        self.assertEqual(res0["output"], "file1.txt")
+
+    def test_kuka_uses_solo_agent_without_capabilities(self):
+        payload = {"model": "Kuka-T", "messages": [{"role": "user", "content": "Hi"}]}
+        body, _, _, _ = V5.build_v5_request(self.acc, payload, "Kuka-T", store=self.store)
+        self.assertEqual(body["run_context"]["agent"]["agent_type"], "solo_agent")
+        self.assertEqual(body["run_context"]["agent"]["config_name"], "Kuka-T")
+        self.assertNotIn("capabilities", body["run_context"])
+
+    def test_stateless_bootstrap_on_cache_miss(self):
+        payload = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "First Q"},
+                {"role": "assistant", "content": "First A"},
+                {"role": "user", "content": "Second Q"},
+            ],
+        }
+        body, _, _, meta = V5.build_v5_request(self.acc, payload, "minimax-m4", session_key="restarted", store=self.store)
+        self.assertEqual(meta["mode"], "fresh")
+        rules = body["run_context"]["base_render_context"]["raw_rules"]
+        self.assertTrue(any("CONVERSATION_HISTORY.md" == r["file_path"] and "First Q" in r["content"] for r in rules))
+        self.assertEqual(body["input"]["user_message"]["messages"][0]["text_content"], "Second Q")
+
+    def test_inline_image_detection(self):
+        p_img = {"messages": [{"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,AA"}]}]}
+        p_txt = {"messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]}
+        self.assertTrue(V5.payload_has_inline_images(p_img))
+        self.assertFalse(V5.payload_has_inline_images(p_txt))
+
+    def test_v5_enabled_flag(self):
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "0"}):
+            self.assertFalse(V5.v5_enabled())
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1"}):
+            self.assertTrue(V5.v5_enabled())
+
+    def test_proxy_solo_deltas_dispatches_v5(self):
+        st = V5.V5SessionState("k", "000000000000000000000001")
+        sse = [
+            "event:output_text_delta\n",
+            'data:{"delta":"Hello V5"}\n',
+            "event:request_completion\n",
+            'data:{"status":"completed","finish_reason":"stop"}\n',
+        ]
+        resp = V5.V5StreamResponse(FakeStream(sse), st, {}, 1, store=self.store)
+        out = list(P._solo_deltas(resp))
+        self.assertEqual(out[0][0]["content"], "Hello V5")
+        self.assertEqual(out[1][1], "stop")
+
+
+if __name__ == "__main__":
+    unittest.main()
