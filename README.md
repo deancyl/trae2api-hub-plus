@@ -1,4 +1,4 @@
-# Trae2API-Hub — 国际版、国内版双区多账号网关中枢
+# Trae2API-Hub Plus — 国际版、国内版双区多账号网关中枢（v5/generate 深度重构版）
 
 <p align="center">
   <img src="https://img.shields.io/badge/Release-v1.13.4_(Fork)-2496ED?style=flat-square" alt="Version 1.13.4">
@@ -13,7 +13,7 @@
 
 **Trae2API-Hub** 把 Trae **国际版**与**国内版**的原生模型服务封装成标准 **OpenAI 兼容 API**，支持 Chat Completions、Responses（Codex / Claude Code）与 Anthropic Messages。项目提供双区账号池、自动换区、模型目录、流式推理、工具调用，以及一套完整的 Web 监控看板。
 
-> **本 Fork 仓库（`deancyl/trae2api-hub`，v1.12.0 → v1.13.4）基于上游 `shuishuipingan/trae2api-hub v1.11.0` 深度演进：**
+> **本 Fork 仓库（[`deancyl/trae2api-hub-plus`](https://github.com/deancyl/trae2api-hub-plus)，v1.12.0 → v1.13.4）基于上游 [`shuishuipingan/trae2api-hub`](https://github.com/shuishuipingan/trae2api-hub) `v1.11.0` 深度重构演进：**
 > 重点围绕 **原生纯 HTTP `v5/generate` 引擎（彻底解决账单消耗明细项目/模型空白 + 100% 保留 Codex 工具链 + `Kuka-T` 0x 免费全功能工具调用与零排队直连）、多会话高并发排队等槽与模型级冷却隔离、Codex Desktop 完整接入与倍率目录、零硬编码本机真实指纹防封加固、低风控惰性积分校准、以及 Windows 无黑框桌面快捷方式 + 原生状态栏托盘** 做了系统性改造。详见下方 [🔥 Fork 演进说明（v1.12.0 → v1.13.4）](#-fork-演进说明v1120--v1134架构思路对比与-todo)。
 >
 > **1.1.5 的核心变化：模型状态更准确。** 官方客户端可用、但网关 raw_chat 未接入的模型标为「仅 App」，不再误显示为「不可用」；同 Key 模型行自动去重。 看板现在直接读取 Trae v2 entitlement 的 usage_summary，并同时展示国内版与国际版账号。 看板检测到新版本后会显示顶部徽标与「一键更新」按钮，点击即可下载、备份、替换并自动重启。
