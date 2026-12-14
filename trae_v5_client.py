@@ -320,6 +320,13 @@ class V5SessionStore:
                 self._by_tcid[tid] = state.key
             self._evict_locked(now)
 
+    def invalidate(self, state_or_key):
+        key = getattr(state_or_key, "key", state_or_key)
+        if not key:
+            return
+        with self._lock:
+            self._remove_key_locked(key)
+
     def clear(self):
         with self._lock:
             self._by_key.clear()
@@ -341,7 +348,8 @@ def _trailing_tool_messages(turns):
     return out
 
 
-def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None):
+def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None,
+                     force_fresh=False):
     """Build a /api/agent/v5/generate JSON request body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -359,9 +367,12 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     trailing_tcids = [str(m.get("tool_call_id") or "").strip() for m in trailing_tools if m.get("tool_call_id")]
 
     # Locate existing session state (by session_key or by pending tool_call_id)
-    state = store.get(cache_key) if cache_key else None
-    if state is None and trailing_tcids:
-        state = store.find_by_tool_call_ids(trailing_tcids)
+    if force_fresh:
+        state = None
+    else:
+        state = store.get(cache_key) if cache_key else None
+        if state is None and trailing_tcids:
+            state = store.find_by_tool_call_ids(trailing_tcids)
 
     # Case 1: Tool-results continuation on an active context_id
     if (
@@ -439,7 +450,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
     if override_cid:
         conv_id = override_cid
-    elif cache_key:
+    elif cache_key and not force_fresh:
         conv_id = _deterministic_oid(cache_key)
     else:
         conv_id = uuid.uuid4().hex[:24]
@@ -608,20 +619,54 @@ class V5StreamResponse:
         return iter(self.raw_resp)
 
 
+_V5_STALE_RETRY_CODES = frozenset((400, 404, 410, 500, 502, 503, 504))
+_V5_TRANSIENT_CODES = frozenset((500, 502, 503, 504))
+
+
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
                  timeout=180, client_meta=None, store=None):
-    """Open a streaming POST /api/agent/v5/generate request."""
+    """Open a streaming POST /api/agent/v5/generate request.
+
+    If a cached continuation (tool_results / user_followup) fails with a stale-pod
+    or gateway 5xx error (e.g. TLB 502 Bad Gateway on a long-lived Kuka-T session),
+    evict the stale session state and transparently retry once with a fresh
+    conversation_id and CONVERSATION_HISTORY.md bootstrap.
+    """
+    used_store = store if store is not None else SESSION_STORE
     body, state, full_to_orig, meta = build_v5_request(
         account, payload, model_key,
-        display_name=display_name, session_key=session_key, store=store,
+        display_name=display_name, session_key=session_key, store=used_store,
     )
     headers = build_v5_headers(account, client_meta=client_meta)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
-    raw_resp = urllib.request.urlopen(req, timeout=timeout)
+    try:
+        raw_resp = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if (
+            exc.code in _V5_STALE_RETRY_CODES
+            and meta.get("mode") in ("tool_results", "user_followup")
+        ):
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if state is not None:
+                used_store.invalidate(state)
+            body, state, full_to_orig, meta = build_v5_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True,
+            )
+            headers = build_v5_headers(account, client_meta=client_meta)
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
+            raw_resp = urllib.request.urlopen(req, timeout=timeout)
+        else:
+            raise
     return V5StreamResponse(
         raw_resp, state, full_to_orig, meta.get("turn_count", 0),
-        store=store, account=account, client_meta=client_meta, timeout=timeout,
+        store=used_store, account=account, client_meta=client_meta, timeout=timeout,
     )
 
 
@@ -648,10 +693,21 @@ def _open_v5_internal_continuation(account, state, internal_slots, client_meta=N
         },
         "input": {"tool_results": {"results": results}},
     }
-    headers = build_v5_headers(account, client_meta=client_meta)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
-    return urllib.request.urlopen(req, timeout=timeout)
+    for attempt in range(3):
+        headers = build_v5_headers(account, client_meta=client_meta)
+        req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code in _V5_TRANSIENT_CODES and attempt < 2:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                time.sleep(attempt + 1)
+                continue
+            raise
 
 
 def _normalize_tool_args(acc_args, last_chunk):
@@ -728,6 +784,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             continue
 
         if cur_event == "error" or obj.get("error"):
+            if state is not None and store is not None:
+                store.invalidate(state)
             if callable(terminal_checker):
                 term = terminal_checker(obj)
                 if term is not None:

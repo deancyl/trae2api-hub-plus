@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.4"
+VERSION = "1.13.5"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6554,6 +6554,21 @@ _ORIG_OPEN_SOLO_CHAT = _open_solo_chat
 _ORIG_URLOPEN = urllib.request.urlopen
 
 
+def _summarize_http_detail(detail):
+    """Strip noisy HTML tags from upstream load-balancer pages (e.g. TLB 502)."""
+    text = str(detail or "").strip()
+    if not text:
+        return ""
+    low = text.lower()
+    if "<html" in low or "<title>" in low or "<h1>" in low:
+        parts = []
+        for piece in re.sub(r"<[^>]+>", " ", text).split():
+            parts.append(piece)
+        cleaned = " ".join(parts)
+        return cleaned[:240]
+    return text[:400]
+
+
 def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
     """Open CN SOLO upstream via native v5/generate (primary) with automatic v3 fallback."""
     trae_accounts.ensure_personal_account(account)
@@ -6609,7 +6624,10 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
             if terminal is not None:
                 raise terminal from exc
             if model_key == "Kuka-T":
-                raise RuntimeError("v5 Kuka-T HTTP %s: %s" % (exc.code, detail[:400])) from exc
+                raise UpstreamStatus(
+                    int(exc.code),
+                    "v5 Kuka-T HTTP %s: %s" % (exc.code, _summarize_http_detail(detail)),
+                ) from exc
             log("solo: v5/generate HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (exc.code, model_key, detail[:160]), level="WARN", tag="chat")
         except Exception as exc:
@@ -6818,7 +6836,7 @@ def trae_exc_code_detail(exc):
         return int(exc.code), detail or ""
     code = getattr(exc, "code", None)
     status = getattr(exc, "status", None)
-    message = getattr(exc, "message", "") or str(exc)
+    message = getattr(exc, "detail", "") or getattr(exc, "message", "") or str(exc)
     if isinstance(code, int) and code in TRAE_ERROR_MAP:
         http_status, kind = TRAE_ERROR_MAP[code]
         return http_status, "trae %s %s: %s" % (code, kind,

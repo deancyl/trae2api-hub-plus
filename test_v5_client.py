@@ -264,6 +264,108 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             finally:
                 acc.release_inflight()
 
+    def test_v5_stale_continuation_502_invalidates_and_recovers_fresh(self):
+        """HTTP 502 on a cached v5 tool_results continuation evicts stale state and retries fresh."""
+        import io
+        import urllib.error
+        from unittest import mock
+
+        store = V5.V5SessionStore()
+        acc = _fake_account("u_test_123456")
+        stale = V5.V5SessionState("u_test_123456::sess-kuka-502::Kuka-T", "deadbeef0000000000000001")
+        stale.context_id = "ctx-dead-pod"
+        stale.history_id_list = ["h1", "h2"]
+        stale.pending_tool_calls = {"call_dead_1": "mcp_codex_exec_command"}
+        stale.orig_to_full = {"exec_command": "mcp_codex_exec_command"}
+        stale.full_to_orig = {"mcp_codex_exec_command": "exec_command"}
+        stale.turn_count = 3
+        store.put(stale)
+
+        payload = {
+            "model": "Kuka-T",
+            "tools": [{"type": "function", "function": {"name": "exec_command", "parameters": {"type": "object"}}}],
+            "messages": [
+                {"role": "user", "content": "check repo"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_dead_1", "type": "function", "function": {"name": "exec_command", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "call_dead_1", "name": "exec_command", "content": "ok output"},
+            ],
+        }
+
+        sent_bodies = []
+
+        class _FakeResp:
+            def __iter__(self):
+                for ln in (
+                    b"event: context_config\n",
+                    b'data: {"context_id":"ctx-fresh-pod"}\n',
+                    b"\n",
+                    b"event: output_text_delta\n",
+                    b'data: {"delta":"Recovered!"}\n',
+                    b"\n",
+                    b"event: request_completion\n",
+                    b'data: {"finish_reason":"stop"}\n',
+                    b"\n",
+                ):
+                    yield ln
+
+            def close(self):
+                pass
+
+        def _fake_urlopen(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            sent_bodies.append(body)
+            if len(sent_bodies) == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 502, "Bad Gateway", {},
+                    io.BytesIO(b"<html><head><title>502 Bad Gateway</title></head><body><center>TLB</center></body></html>"),
+                )
+            return _FakeResp()
+
+        with mock.patch.object(V5.urllib.request, "urlopen", side_effect=_fake_urlopen):
+            resp = V5.open_v5_chat(acc, payload, "Kuka-T", session_key="sess-kuka-502", store=store)
+            deltas = list(V5.iter_v5_deltas(resp))
+            resp.close()
+
+        self.assertEqual(len(sent_bodies), 2)
+        # First attempt used stale context_id; second attempt was a fresh rebuild with new conversation_id
+        self.assertEqual(sent_bodies[0].get("context_id"), "ctx-dead-pod")
+        self.assertNotIn("context_id", sent_bodies[1])
+        self.assertEqual(sent_bodies[1].get("history_id_list"), [])
+        self.assertNotEqual(
+            sent_bodies[1]["turn"]["conversation_id"],
+            "deadbeef0000000000000001",
+        )
+        texts = [d.get("content", "") for d, _, _ in deltas if isinstance(d, dict)]
+        self.assertIn("Recovered!", "".join(texts))
+        # Stale tool_call_id must have been evicted
+        self.assertIsNone(store.find_by_tool_call_ids(["call_dead_1"]))
+
+    def test_v5_kuka_http_error_preserves_status_and_strips_html(self):
+        """Kuka-T HTTPError in _open_solo_upstream preserves HTTP status code and strips HTML noise."""
+        import io
+        import urllib.error
+        from unittest import mock
+        import trae_proxy as P
+
+        acc = _fake_account("u_test_123456")
+        html_502 = b"<html>\n<head><title>502 Bad Gateway</title></head>\n<body>\n<center><h1>502 Bad Gateway</h1></center>\n<hr><center>TLB</center>\n</body>\n</html>"
+
+        def _raise_502(*args, **kwargs):
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 502, "Bad Gateway", {}, io.BytesIO(html_502),
+            )
+
+        with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_502):
+            with self.assertRaises(P.UpstreamStatus) as ctx:
+                P._open_solo_upstream(acc, {"model": "Kuka-T", "messages": [{"role": "user", "content": "hi"}]}, "Kuka-T")
+        code, detail = P.trae_exc_code_detail(ctx.exception)
+        self.assertEqual(code, 502)
+        self.assertNotIn("<html>", detail.lower())
+        self.assertIn("502 Bad Gateway", detail)
+        self.assertIn("TLB", detail)
+
 
 if __name__ == "__main__":
     unittest.main()

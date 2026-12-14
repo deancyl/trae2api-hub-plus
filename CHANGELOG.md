@@ -1,3 +1,17 @@
+## [1.13.5] - 2026-12-15
+
+### 修复
+
+- **v5 长会话失效 Pod 自动重建（彻底修复 `Kuka-T` 持续 `HTTP 502 Bad Gateway (TLB)`）**：
+  - `trae_v5_client.py` 新增 `V5SessionStore.invalidate()` 与 `build_v5_request(..., force_fresh=True)`；当多轮工具续接（`tool_results` / `user_followup`）命中已回收/失效的远端 `solo_agent_remote` 实例返回 `400/404/410/500/502/503/504` 时，自动驱逐失效的 `context_id` 与 `pending_tool_calls`，生成全新随机 `conversation_id`（避开 TLB 粘性路由回到死节点），并以 `CONVERSATION_HISTORY.md` 上下文引导无缝重建会话并重试，长任务（如 18 分钟多轮 `Kuka-T`）不再陷入死循环 502。
+  - `_open_v5_internal_continuation()`（内置 `ExperienceRecall` 自动续接）增加瞬时 5xx 退避重试（最多 2 次，1s/2s）；`iter_v5_deltas()` 收到流内 `error` 事件时同步驱逐脏会话缓存。
+- **精准保留 `Kuka-T` HTTP 状态码并清理 HTML 噪音**：
+  - `trae_proxy.py` 的 `_open_solo_upstream()` 对 `Kuka-T` 改抛 `UpstreamStatus(exc.code, ...)`，并在 `trae_exc_code_detail()` 中优先读取 `exc.detail`，确保 `429`/`401`/`502`/`503` 走各自精准处理路径而非误归类；新增 `_summarize_http_detail()` 自动剥离 TLB/Nginx HTML 错误页标签，客户端报错更清晰。
+
+### 验证
+
+- `test_v5_client`（12/12 OK，含 `test_v5_stale_continuation_502_invalidates_and_recovers_fresh` 与 `test_v5_kuka_http_error_preserves_status_and_strips_html`）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.4] - 2026-12-15
 
 ### 新增 / 修复
