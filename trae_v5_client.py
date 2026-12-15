@@ -1394,6 +1394,30 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
     )
 
 
+def _merge_v3_tool_args(dst, delta):
+    """Merge a v3/create_agent_task per-key JSON-object delta into dst in place.
+
+    Trae v3/create_agent_task streams tool arguments as a sequence of JSON object
+    deltas (e.g. '{}', '{"cmd":"echo 1"}', '{"cmd":" && echo 2"}', '{"max_output_tokens":4000}').
+    String chunks for the same key are concatenated, lists extended, nested dicts merged.
+    """
+    if not isinstance(delta, dict):
+        return
+    for k, v in delta.items():
+        if k in dst:
+            prev = dst[k]
+            if isinstance(prev, str) and isinstance(v, str):
+                dst[k] = prev + v
+            elif isinstance(prev, dict) and isinstance(v, dict):
+                _merge_v3_tool_args(prev, v)
+            elif isinstance(prev, list) and isinstance(v, list):
+                prev.extend(v)
+            else:
+                dst[k] = v
+        else:
+            dst[k] = v
+
+
 def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                          upstream_error_cls=RuntimeError, invalid_args_cls=ValueError):
     """Parse /api/agent/v3/create_agent_task SSE into (delta, finish_reason, usage) tuples.
@@ -1519,7 +1543,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             if not tc_id:
                 tc_id = "call_" + uuid.uuid4().hex[:24]
             slot = tool_slots.setdefault(tc_id, {
-                "id": tc_id, "mapped_name": "", "name": "", "args": "{}",
+                "id": tc_id, "mapped_name": "", "name": "", "args": "{}", "args_dict": {},
             })
             tname = str(obj.get("tool_name") or obj.get("toolcall_name") or "").strip()
             if tname:
@@ -1527,11 +1551,20 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 slot["name"] = restore_tool_name(tname, full_to_orig)
             raw_args = obj.get("arguments")
             if isinstance(raw_args, dict):
-                slot["args"] = json.dumps(raw_args, ensure_ascii=False)
+                _merge_v3_tool_args(slot["args_dict"], raw_args)
+                slot["args"] = json.dumps(slot["args_dict"], ensure_ascii=False)
             elif isinstance(raw_args, str) and raw_args.strip():
-                # v3 create_agent_task emits an initial "{}" frame followed by the full JSON args frame
-                if raw_args.strip() != "{}" or slot["args"] == "{}":
-                    slot["args"] = raw_args.strip()
+                txt = raw_args.strip()
+                parsed_delta = None
+                try:
+                    parsed_delta = json.loads(txt)
+                except Exception:
+                    parsed_delta = None
+                if isinstance(parsed_delta, dict):
+                    _merge_v3_tool_args(slot["args_dict"], parsed_delta)
+                    slot["args"] = json.dumps(slot["args_dict"], ensure_ascii=False)
+                elif txt != "{}" or slot["args"] == "{}":
+                    slot["args"] = txt
             continue
 
         if cur_event == "token_usage":

@@ -1,3 +1,15 @@
+## [1.13.16] - 2026-12-15
+
+### 修复
+
+- **彻底修复 `v3/create_agent_task` 多参数工具调用丢失参数（如 `exec_command` 报 `missing field cmd`、仅剩最后一个参数 `{"max_output_tokens": 4000}`）**：
+  - 根因：实测抓取 `v3/create_agent_task` 原始 SSE 发现，上游将同一 `toolcall_id` 的参数拆分成多个**按键增量的 JSON 对象帧**流式下发（例如依次下发 `{}` → `{"cmd":"echo line1"}` → `{"cmd":" && echo line2"}` → `{"workdir":"D:/Codex/colab"}` → `{"workdir":"/rwr-3d"}` → `{"max_output_tokens":4000}`）；此前 `iter_v3_agent_deltas()` 直接覆写 `slot["args"]`，导致前面所有参数与字符串前半段被最后一帧覆盖丢失。
+  - 修复：在 `trae_v5_client.py` 新增 `_merge_v3_tool_args()`，对同一 `toolcall_id` 的所有 JSON 增量帧执行字段级合并（同键字符串顺序拼接、列表追加、嵌套字典递归合并、标量/新键写入），100% 完整还原 `exec_command`、`apply_patch` 等所有多参数及长文本工具调用。
+
+### 验证
+
+- `test_v5_client`（31/31 OK，新增 `test_iter_v3_agent_deltas_merges_chunked_multikey_tool_call_arguments`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.15] - 2026-12-15
 
 ### 修复与增强

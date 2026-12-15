@@ -881,6 +881,36 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIn("ROOT_TASK", billing_preview)
         self.assertLessEqual(len(billing_preview), 300)
 
+    def test_iter_v3_agent_deltas_merges_chunked_multikey_tool_call_arguments(self):
+        """v3/create_agent_task streams tool_call arguments as per-key JSON deltas (and splits long strings
+        across multiple frames for the same key); iter_v3_agent_deltas must merge keys & concatenate strings."""
+        raw = FakeStream([
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{\\"cmd\\":\\"echo line1 && echo line\\"}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{\\"cmd\\":\\"2 && echo line3\\"}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{\\"workdir\\":\\"D:/Codex/colab\\"}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{\\"workdir\\":\\"/rwr-3d\\"}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_m1","tool_name":"mcp_codex_exec_command","arguments":"{\\"max_output_tokens\\":4000}"}\n',
+            "event:turn_completion\n",
+            'data:{"task_completion":false}\n',
+        ])
+        resp = V5.V3AgentStreamResponse(raw, None, {"mcp_codex_exec_command": "exec_command"}, turn_count=1, store=self.store)
+        out = list(P._solo_deltas(resp))
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        args = json.loads(tcs[0][0]["function"]["arguments"])
+        self.assertEqual(args, {
+            "cmd": "echo line1 && echo line2 && echo line3",
+            "workdir": "D:/Codex/colab/rwr-3d",
+            "max_output_tokens": 4000,
+        })
+
 
 if __name__ == "__main__":
     unittest.main()
