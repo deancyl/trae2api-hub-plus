@@ -1,3 +1,20 @@
+## [1.13.21] - 2026-12-15
+
+### 账单归组、项目标题净化与首轮→次轮 100% 缓存前缀对齐
+
+- **Trae CN 消耗明细 3 轮同项目归组 + 自动轮转**（`trae_v5_client.py`）：
+  - 实测确认 Trae CN 消耗明细的父级 `[+]` 项目行按 `session_id` 分组，且单个 `session_id` 在 `v3/create_agent_task` 下可稳定承接 **3 轮**连续调用（第 4 轮触发服务端 `4000105: missing history count exceeded` 门禁）；
+  - 新增 `_V3_SESSION_GROUPS` / `_alloc_v3_session_id()`（默认 `TRAE_V3_SESSION_GROUP_MAX_TURNS=3`）：同一 Codex 会话每 3 轮共享同一个 `session_id`，将官方账单中的顶层项目行数直接压降 **3×（减少 67%）**，并在第 4 轮前自动无感轮转避开 `4000105`；若遇异常错误（如 `4000105`），`iter_v3_agent_deltas()` 会立即失效该分组，重试直接换新 `session_id`；
+  - 归组内第 1 轮（父行 `[+]`）固定使用净化后的真实项目/任务标题，第 2~3 轮（下挂子行）自动提取本轮实际执行的命令或步骤摘要（`_latest_command_preview()`），呈现与官方一致的「项目名下挂命令」层级结构。
+- **彻底修复 `<environment_context` 污染账单项目名**（`trae_v5_client.py`）：
+  - 升级 `_first_user_preview()`，自动跳过 Codex / CLI 注入的模板包装消息（`<environment_context`、`<permissions instructions`、`<collaboration_mode`、`<INSTRUCTIONS>`、`<user_instructions>`、`<system-reminder>`、`# AGENTS.md instructions for `），精准提取首条真实用户任务作为账单项目名称。
+- **统一首轮（Turn 1 user）与次轮（Turn 2 tool）的 `user_input` 前缀标题**（`trae_v5_client.py`）：
+  - 将 `build_v3_agent_request()` 多轮路径统一为 `## Conversation Transcript\n\n` + `_format_history_epoch(turns)`，消除 Turn 1 与 Turn 2 之间的标题差异，使首轮到次轮连同用户首条 prompt 的 ~400 tokens 也实现字节级 100% KV-Cache 前缀命中。
+
+### 验证
+
+- `test_v5_client`（40/40 OK）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.20] - 2026-12-15
 
 ### 重大缓存突破与积分压降（实测商业缓存命中率 99.6%，单轮积分直降 17.5×）

@@ -816,29 +816,43 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(V5.resolve_v5_agent_type("future-v3-model"), "solo_agent_remote")
         V5.clear_agent_type_cache()
 
-    def test_v3_agent_tool_turns_use_fresh_conversation_id_preventing_4000105(self):
-        """Non-history_id_list turns (e.g. repeated tool-results turns on the same Codex session)
-        must use a fresh conversation_id so Trae never rejects with 4000105 missing history count exceeded."""
+    def test_v3_agent_tool_turns_group_3_turns_then_rotate_preventing_4000105(self):
+        """Stateless/tool turns on the same Codex session share a session_id for up to 3 turns
+        (grouping child commands under one Trae billing project row), then auto-rotate on turn 4
+        before Trae's 4000105 (missing history count exceeded) threshold."""
+        if hasattr(V5, "reset_v3_session_groups"):
+            V5.reset_v3_session_groups()
         payload = {
             "model": "MiniMax-M4",
             "messages": [
-                {"role": "user", "content": "run check"},
+                {"role": "user", "content": "<environment_context>\n<cwd>D:\\demo</cwd>\n</environment_context>"},
+                {"role": "user", "content": "Build a Three.js rain scene"},
                 {"role": "assistant", "content": "", "tool_calls": [
-                    {"id": "c1", "type": "function", "function": {"name": "exec", "arguments": "{}"}},
+                    {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"git status"}'}},
                 ]},
                 {"role": "tool", "tool_call_id": "c1", "content": "ok"},
             ],
         }
-        b1, _, _, _ = V5.build_v3_agent_request(
-            self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
-        )
-        b2, _, _, _ = V5.build_v3_agent_request(
-            self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
-        )
-        self.assertNotEqual(
-            b1["conversation_id"], b2["conversation_id"],
-            "repeated stateless/tool turns must not reuse the same conversation_id with empty history_id_list",
-        )
+        sids = []
+        titles = []
+        for _ in range(4):
+            b, _, _, _ = V5.build_v3_agent_request(
+                self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
+            )
+            sids.append(b["session_id"])
+            titles.append(b["user_input"]["messages"][0]["text_content"])
+        # Turns 1..3 grouped under 1 session_id; Turn 4 rotates to a fresh session_id
+        self.assertEqual(sids[0], sids[1])
+        self.assertEqual(sids[1], sids[2])
+        self.assertNotEqual(sids[2], sids[3], "Turn 4 must auto-rotate session_id to avoid Trae 4000105")
+        # Turn 1 parent row title must be the real project goal, never <environment_context>
+        self.assertIn("Build a Three.js rain scene", titles[0])
+        self.assertNotIn("<environment_context", titles[0])
+        # Child turns (2..3) show the concrete command/step, never <environment_context>
+        self.assertIn("git status", titles[1])
+        self.assertNotIn("<environment_context", titles[1])
+        # Turn 4 starts a new parent row, so it restores the real project goal
+        self.assertIn("Build a Three.js rain scene", titles[3])
 
     def test_v3_agent_4031_maps_to_429_with_readable_quota_message(self):
         """Trae 4031 (daily activity quota limit with empty message & JSON extra) maps to HTTP 429
@@ -1131,6 +1145,36 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
                 prompts[i].startswith(prompts[i - 1]),
                 f"Turn {i+1} broke KV-cache prefix stability vs Turn {i}!",
             )
+
+    def test_v3_agent_turn1_user_to_turn2_tool_shares_exact_kv_cache_prefix(self):
+        """Turn 1 (multi-user Codex prompt: env_context + user goal) and Turn 2 (tool output)
+        must share the exact byte-for-byte transcript prefix so even Turn 1->2 hits 100% KV-cache."""
+        t1_msgs = [
+            {"role": "user", "content": "<environment_context>\n<cwd>D:\\Codex\\demo</cwd>\n</environment_context>"},
+            {"role": "user", "content": "Create a Three.js ocean shader"},
+        ]
+        t2_msgs = list(t1_msgs) + [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"ls"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "index.html"},
+        ]
+        b1, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash", "messages": t1_msgs},
+            "deepseek-v4.1-flash", session_key="t1-t2-prefix-sess", store=self.store,
+        )
+        b2, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash", "messages": t2_msgs},
+            "deepseek-v4.1-flash", session_key="t1-t2-prefix-sess", store=self.store,
+        )
+        ui1 = json.loads(b1["render_context"]["variables"])["user_input"]
+        ui2 = json.loads(b2["render_context"]["variables"])["user_input"]
+        prefix1 = ui1.rsplit("\n\nRespond to the latest user message above.", 1)[0]
+        self.assertTrue(
+            ui2.startswith(prefix1),
+            "Turn 2 tool prompt must start byte-for-byte with Turn 1 user transcript prefix!",
+        )
+        self.assertEqual(b1["user_input"]["messages"][0]["text_content"], "Create a Three.js ocean shader")
 
 
 if __name__ == "__main__":

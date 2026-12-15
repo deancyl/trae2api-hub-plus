@@ -327,6 +327,57 @@ def v3_context_max_chars():
 
 _V3_EPOCH_LOCK = threading.Lock()
 _V3_EPOCH_ANCHORS = OrderedDict()  # cache_key -> anchor_turn_idx
+_V3_SESSION_GROUPS = OrderedDict()  # cache_key -> [session_id, used_count]
+
+
+def _v3_session_group_max_turns():
+    raw = str(os.environ.get("TRAE_V3_SESSION_GROUP_MAX_TURNS") or "").strip()
+    try:
+        v = int(raw) if raw else 3
+        return max(1, min(3, v))
+    except Exception:
+        return 3
+
+
+def _alloc_v3_session_id(cache_key, force_fresh=False):
+    """Allocate a session_id for v3/create_agent_task.
+
+    Trae CN's billing table groups child commands under one parent [+] project row
+    by session_id, and empirically accepts up to 3 stateless create_agent_task turns
+    per session_id before raising 4000105 (missing history count exceeded) on turn 4.
+    Grouping 3 turns per session_id cuts visible billing rows by 3x with zero 4000105.
+    Returns (session_id, slot_index_1_based).
+    """
+    override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
+    if override_cid:
+        return override_cid, 1
+    if not cache_key or force_fresh:
+        return uuid.uuid4().hex[:24], 1
+    max_turns = _v3_session_group_max_turns()
+    with _V3_EPOCH_LOCK:
+        entry = _V3_SESSION_GROUPS.get(cache_key)
+        if entry is not None and entry[1] < max_turns:
+            entry[1] += 1
+            _V3_SESSION_GROUPS.move_to_end(cache_key)
+            return entry[0], entry[1]
+        sid = uuid.uuid4().hex[:24]
+        _V3_SESSION_GROUPS[cache_key] = [sid, 1]
+        _V3_SESSION_GROUPS.move_to_end(cache_key)
+        while len(_V3_SESSION_GROUPS) > 512:
+            _V3_SESSION_GROUPS.popitem(last=False)
+        return sid, 1
+
+
+def _invalidate_v3_session_group(cache_key):
+    if not cache_key:
+        return
+    with _V3_EPOCH_LOCK:
+        _V3_SESSION_GROUPS.pop(cache_key, None)
+
+
+def reset_v3_session_groups():
+    with _V3_EPOCH_LOCK:
+        _V3_SESSION_GROUPS.clear()
 
 
 def _get_v3_epoch_anchor(cache_key):
@@ -483,17 +534,82 @@ def format_upstream_error_message(obj, default_msg="upstream error"):
     return msg
 
 
+_BOILERPLATE_USER_PREFIXES = (
+    "<environment_context",
+    "<permissions instructions",
+    "<collaboration_mode",
+    "<instructions>",
+    "<user_instructions>",
+    "<system-reminder>",
+    "# agents.md instructions for ",
+)
+
+
+def _is_system_boilerplate_user_text(txt):
+    low = str(txt or "").lstrip().lower()
+    return any(low.startswith(p) for p in _BOILERPLATE_USER_PREFIXES)
+
+
 def _first_user_preview(turns, max_chars=240):
-    """Extract the root user task/goal preview for billing display & context anchoring."""
+    """Extract the real root user task/goal preview for billing display & context anchoring,
+    skipping Codex/CLI system-injected boilerplate (<environment_context>, AGENTS.md, etc.)."""
+    fallback = ""
     for msg in turns or []:
         if not isinstance(msg, dict):
             continue
         if str(msg.get("role") or "").strip().lower() == "user":
             txt = _extract_text_content(msg.get("content")).strip()
-            if txt:
-                one_line = " ".join(txt.split())
+            if not txt:
+                continue
+            one_line = " ".join(txt.split())
+            if not fallback:
+                fallback = one_line[:max_chars]
+            if not _is_system_boilerplate_user_text(txt):
                 return one_line[:max_chars]
-    return ""
+    return fallback
+
+
+def _latest_command_preview(turns, max_chars=120):
+    """Extract a concise child-row command/step preview for Turn 2..3 under a grouped project."""
+    if not turns:
+        return ""
+    last_role = str(turns[-1].get("role") or "").strip().lower()
+    if last_role == "user":
+        for msg in reversed(turns):
+            if isinstance(msg, dict) and str(msg.get("role") or "").strip().lower() == "user":
+                txt = _extract_text_content(msg.get("content")).strip()
+                if txt and not _is_system_boilerplate_user_text(txt):
+                    return " ".join(txt.split())[:max_chars]
+        return _first_user_preview(turns, max_chars=max_chars)
+    for msg in reversed(turns):
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role") or "").strip().lower() == "assistant":
+            tcs = msg.get("tool_calls") or []
+            if tcs:
+                tc = tcs[-1] if isinstance(tcs[-1], dict) else {}
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = str(fn.get("name") or tc.get("name") or "tool").strip()
+                raw_args = str(fn.get("arguments") or "").strip()
+                cmd_text = ""
+                try:
+                    parsed = json.loads(raw_args) if raw_args else {}
+                    if isinstance(parsed, dict):
+                        for k in ("cmd", "command", "path", "file_path", "query", "pattern"):
+                            v = parsed.get(k)
+                            if isinstance(v, str) and v.strip():
+                                cmd_text = " ".join(v.strip().split())
+                                break
+                except Exception:
+                    pass
+                if cmd_text:
+                    return cmd_text[:max_chars]
+                return ("%s %s" % (tc_name, " ".join(raw_args.split()))).strip()[:max_chars]
+            txt = _extract_text_content(msg.get("content")).strip()
+            if txt:
+                return " ".join(txt.split())[:max_chars]
+            break
+    return _first_user_preview(turns, max_chars=max_chars)
 
 
 def _format_history_bootstrap(turns, max_chars=60000, recent_tool_max=16000, recent_window=12):
@@ -1408,14 +1524,10 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         return body, state, full_to_orig, {"mode": "user_followup", "turn_count": len(turns)}
 
     # Case 2: Fresh turn OR tool-results / stateless continuation
-    # Always mint a fresh conversation_id when not continuing a cached history_id_list,
-    # otherwise repeated tool-results turns on the same session_key accumulate orphaned
-    # server histories and trigger Trae 4000105 (missing history count exceeded).
-    override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
-    if override_cid:
-        conv_id = override_cid
-    else:
-        conv_id = uuid.uuid4().hex[:24]
+    # Share a session_id for up to 3 consecutive turns per Codex thread so Trae CN's
+    # billing page groups child commands under ONE [+] project row, then auto-rotate
+    # before Trae's 4th-turn 4000105 (missing history count exceeded) gate.
+    conv_id, group_slot = _alloc_v3_session_id(cache_key, force_fresh=force_fresh)
 
     eff_key = cache_key or ("v3a_ephem::%s::%s::%s" % (uid, model_key, conv_id))
     new_state = V5SessionState(eff_key, conv_id)
@@ -1431,30 +1543,30 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         })
 
     v3_budget = v3_context_max_chars()
-    billing_title = None
+    root_title = _first_user_preview(turns, max_chars=240) or "Continue task"
+    if group_slot == 1:
+        billing_title = root_title
+    else:
+        billing_title = _latest_command_preview(turns, max_chars=120) or root_title
+
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
-    elif last_role == "user":
-        inline_ctx = _format_history_epoch(turns[:-1], cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
-        latest_user = _extract_text_content(turns[-1].get("content")) or "Continue."
-        billing_title = latest_user[:240]
-        if inline_ctx:
+    else:
+        # Unified append-only prefix across Turn 1 (multi-user Codex prompt) and Turn 2+ (tool outputs)
+        # so even Turn 1 -> Turn 2 hits 100% KV-cache on the entire user prompt prefix.
+        inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
+        if last_role == "user":
             user_txt = (
-                "## Prior Conversation Context\n\n"
+                "## Conversation Transcript\n\n"
                 + inline_ctx
-                + "\n\n## Current User Request\n\n"
-                + latest_user
+                + "\n\nRespond to the latest user message above."
             )
         else:
-            user_txt = latest_user
-    else:
-        inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
-        billing_title = _first_user_preview(turns, max_chars=240) or "Continue task"
-        user_txt = (
-            "## Prior Conversation & Latest Tool Outputs\n\n"
-            + inline_ctx
-            + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
-        )
+            user_txt = (
+                "## Conversation Transcript\n\n"
+                + inline_ctx
+                + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
+            )
 
     if agent_type == "solo_agent_remote" and caps is not None:
         raw_rules.append({
@@ -1685,8 +1797,10 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             continue
 
         if cur_event == "error" or obj.get("error"):
-            if state is not None and store is not None:
-                store.invalidate(state)
+            if state is not None:
+                _invalidate_v3_session_group(state.key)
+                if store is not None:
+                    store.invalidate(state)
             if callable(terminal_checker):
                 term = terminal_checker(obj)
                 if term is not None:
