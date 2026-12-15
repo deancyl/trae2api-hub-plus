@@ -15,6 +15,7 @@ Replaces legacy /api/agent/v3/llm_utils_chat as the primary CN SOLO transport:
 """
 
 from collections import OrderedDict
+import copy
 import hashlib
 import json
 import os
@@ -1210,26 +1211,101 @@ def _open_v5_internal_continuation(account, state, internal_slots, client_meta=N
             raise
 
 
+def parse_tool_args_dict(acc_args):
+    """Parse accumulated tool arguments into a dict.
+
+    Supports both:
+      1. Standard single JSON object (including raw JSON fragments concatenated into one dict), and
+      2. Concatenated per-key JSON-object deltas (e.g. '{"cmd":"cd C:\\\\de"}{"cmd":"anc"}{"tty":true}').
+
+    Returns a merged dict when the entire string consists of one or more valid JSON objects,
+    or None if any fragment is truncated, malformed, or non-dict.
+    """
+    if isinstance(acc_args, dict):
+        return copy.deepcopy(acc_args)
+    text = str(acc_args or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+        return None
+    except Exception:
+        pass
+    decoder = json.JSONDecoder()
+    merged = {}
+    pos = 0
+    count = 0
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, pos)
+        except Exception:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        _merge_v3_tool_args(merged, obj)
+        count += 1
+        pos = end
+    if count >= 2:
+        return merged
+    return None
+
+
 def _normalize_tool_args(acc_args, last_chunk):
     """Return a valid JSON string for accumulated tool arguments."""
     text = str(acc_args or "").strip()
     if not text:
         return "{}"
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return json.dumps(parsed, ensure_ascii=False)
-    except Exception:
-        pass
+    parsed = parse_tool_args_dict(text)
+    if parsed is not None:
+        return json.dumps(parsed, ensure_ascii=False)
     last = str(last_chunk or "").strip()
-    if last and last != text:
-        try:
-            parsed = json.loads(last)
-            if isinstance(parsed, dict):
-                return json.dumps(parsed, ensure_ascii=False)
-        except Exception:
-            pass
+    if last and last != text and text.endswith(last):
+        # Only fall back to a full snapshot replacement when `last` literally supersedes
+        # the truncated prefix (e.g. '{"cmd": "ech' + '{"cmd": "echo hi"}'). Never let
+        # an unrelated partial delta (like '{"tty": true}') or trailing '{}' silently
+        # mask truncated/corrupted earlier arguments.
+        prefix = text[:-len(last)].rstrip()
+        if prefix and last.startswith(prefix):
+            last_parsed = parse_tool_args_dict(last)
+            if isinstance(last_parsed, dict) and last_parsed:
+                return json.dumps(last_parsed, ensure_ascii=False)
     raise ValueError("invalid tool arguments JSON: %s" % text[:160])
+
+
+def resolve_tool_slot_index(tool_slots, raw_idx, tcid=""):
+    """Resolve slot index for streaming tool_call deltas without colliding distinct call IDs."""
+    tcid = str(tcid or "").strip()
+    if tcid:
+        for k_idx, existing in tool_slots.items():
+            if existing.get("id") == tcid:
+                return k_idx
+    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+        idx = raw_idx
+    else:
+        try:
+            idx = int(raw_idx) if raw_idx not in (None, "") else None
+        except (TypeError, ValueError):
+            idx = None
+    if idx is not None:
+        existing = tool_slots.get(idx)
+        if existing is not None and tcid and existing.get("id") and existing.get("id") != tcid:
+            return max(tool_slots) + 1
+        return idx
+    if tcid and tool_slots and any(
+        existing.get("id") and existing.get("id") != tcid
+        for existing in tool_slots.values()
+    ):
+        return max(tool_slots) + 1
+    if tool_slots:
+        return max(tool_slots)
+    return 0
 
 
 def _note_seen_event(seen, name, cap=12):
@@ -1348,23 +1424,26 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             continue
 
         if cur_event == "tool_call_delta":
-            try:
-                idx = int(obj.get("index") or 0)
-            except (TypeError, ValueError):
-                idx = 0
+            tcid = str(obj.get("tool_call_id") or obj.get("id") or "").strip()
+            idx = resolve_tool_slot_index(tool_slots, obj.get("index"), tcid)
             slot = tool_slots.setdefault(idx, {
                 "id": "", "mapped_name": "", "name": "", "args": "", "last_chunk": "",
             })
-            if obj.get("tool_call_id"):
-                slot["id"] = str(obj["tool_call_id"]).strip()
+            if tcid:
+                slot["id"] = tcid
             if obj.get("tool_name"):
                 mapped = str(obj["tool_name"]).strip()
                 slot["mapped_name"] = mapped
                 slot["name"] = restore_tool_name(mapped, full_to_orig)
             frag = obj.get("arguments_delta")
+            if frag is None and "arguments" in obj:
+                frag = obj.get("arguments")
+            if isinstance(frag, dict):
+                frag = json.dumps(frag, ensure_ascii=False)
             if isinstance(frag, str) and frag:
                 slot["args"] += frag
-                slot["last_chunk"] = frag
+                if frag.strip() != "{}":
+                    slot["last_chunk"] = frag
             continue
 
         if cur_event == "token_usage":
@@ -1844,11 +1923,11 @@ def _merge_v3_tool_args(dst, delta):
             elif isinstance(prev, dict) and isinstance(v, dict):
                 _merge_v3_tool_args(prev, v)
             elif isinstance(prev, list) and isinstance(v, list):
-                prev.extend(v)
+                prev.extend(copy.deepcopy(v))
             else:
-                dst[k] = v
+                dst[k] = copy.deepcopy(v)
         else:
-            dst[k] = v
+            dst[k] = copy.deepcopy(v)
 
 
 def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
@@ -1953,31 +2032,31 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
 
         if cur_event == "tool_call":
             tc_id = str(obj.get("toolcall_id") or obj.get("id") or "").strip()
-            if not tc_id:
-                tc_id = "call_" + uuid.uuid4().hex[:24]
-            slot = tool_slots.setdefault(tc_id, {
-                "id": tc_id, "mapped_name": "", "name": "", "args": "{}", "args_dict": {},
-            })
             tname = str(obj.get("tool_name") or obj.get("toolcall_name") or "").strip()
+            if not tc_id:
+                if tool_slots and not tname:
+                    tc_id = next(reversed(tool_slots))
+                else:
+                    tc_id = "call_" + uuid.uuid4().hex[:24]
+            slot = tool_slots.setdefault(tc_id, {
+                "id": tc_id, "mapped_name": "", "name": "", "args": "", "last_chunk": "",
+            })
             if tname:
                 slot["mapped_name"] = tname
                 slot["name"] = restore_tool_name(tname, full_to_orig)
             raw_args = obj.get("arguments")
+            if raw_args is None and "arguments_delta" in obj:
+                raw_args = obj.get("arguments_delta")
             if isinstance(raw_args, dict):
-                _merge_v3_tool_args(slot["args_dict"], raw_args)
-                slot["args"] = json.dumps(slot["args_dict"], ensure_ascii=False)
-            elif isinstance(raw_args, str) and raw_args.strip():
-                txt = raw_args.strip()
-                parsed_delta = None
-                try:
-                    parsed_delta = json.loads(txt)
-                except Exception:
-                    parsed_delta = None
-                if isinstance(parsed_delta, dict):
-                    _merge_v3_tool_args(slot["args_dict"], parsed_delta)
-                    slot["args"] = json.dumps(slot["args_dict"], ensure_ascii=False)
-                elif txt != "{}" or slot["args"] == "{}":
-                    slot["args"] = txt
+                frag = json.dumps(raw_args, ensure_ascii=False)
+            elif isinstance(raw_args, str):
+                frag = raw_args
+            else:
+                frag = ""
+            if frag:
+                slot["args"] += frag
+                if frag.strip() != "{}":
+                    slot["last_chunk"] = frag
             continue
 
         if cur_event == "token_usage":
@@ -2053,7 +2132,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         for idx, slot in enumerate(tool_slots.values()):
             tc_name = slot["name"] or restore_tool_name(slot["mapped_name"], full_to_orig)
             try:
-                norm_args = _normalize_tool_args(slot["args"], slot["args"])
+                norm_args = _normalize_tool_args(slot["args"], slot["last_chunk"])
             except ValueError as exc:
                 raise invalid_args_cls() from exc
             calls.append({

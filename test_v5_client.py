@@ -1270,6 +1270,244 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             f"Compacted epoch must pin real root task at top, got: {out[:120]!r}",
         )
 
+    def test_v5_tool_call_delta_merges_multi_json_object_chunks(self):
+        """v5/generate streams per-key JSON-object deltas like v3/create_agent_task.
+        Previously _normalize_tool_args fell back to last_chunk, silently dropping the
+        front half of cmd or dropping cmd entirely when followed by {tty, yield_time_ms}."""
+        sse_lines = [
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_00_abc","tool_name":"exec_command","arguments_delta":"{\\"cmd\\": \\"cd C:\\\\\\\\Users\\\\\\\\al\\"}"}\n',
+            "\n",
+            "event:tool_call_delta\n",
+            'data:{"index":0,"arguments_delta":"{\\"cmd\\": \\"ice\\\\\\\\.codex\\\\\\\\sessions\\"}"}\n',
+            "\n",
+            "event:tool_call_delta\n",
+            'data:{"index":0,"arguments_delta":"{\\"tty\\": true, \\"yield_time_ms\\": 3000}"}\n',
+            "\n",
+            "event:tool_call_delta\n",
+            'data:{"index":0,"arguments_delta":"{}"}\n',
+            "\n",
+            "event:request_completion\n",
+            'data:{"finish_reason":"tool_calls"}\n',
+            "\n",
+        ]
+        v5_resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), None, {"exec_command": "exec_command"}, 1, store=self.store
+        )
+        deltas = list(V5.iter_v5_deltas(v5_resp))
+        tc_deltas = [d for d, _, _ in deltas if d and "tool_calls" in d]
+        self.assertEqual(len(tc_deltas), 1)
+        args = json.loads(tc_deltas[0]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(args["cmd"], r"cd C:\Users\alice\.codex\sessions")
+        self.assertTrue(args["tty"])
+        self.assertEqual(args["yield_time_ms"], 3000)
+
+    def test_normalize_tool_args_preserves_fragment_and_snapshot_fallback(self):
+        # 1. Standard raw JSON fragment concatenation
+        out1 = json.loads(V5._normalize_tool_args('{"cmd": "echo hi"}', 'hi"}'))
+        self.assertEqual(out1, {"cmd": "echo hi"})
+        # 2. Broken partial prefix + final complete snapshot still falls back to last_chunk
+        out2 = json.loads(V5._normalize_tool_args('{"cmd": "ech{"cmd": "echo hi"}', '{"cmd": "echo hi"}'))
+        self.assertEqual(out2, {"cmd": "echo hi"})
+        # 3. Trailing empty '{}' must NEVER silently mask truncated/corrupted non-empty args
+        with self.assertRaises(ValueError):
+            V5._normalize_tool_args('{"cmd": "cd C:\\\\Users\\\\de{}', '{}')
+        # 4. Empty / whitespace returns '{}'
+        self.assertEqual(V5._normalize_tool_args("", ""), "{}")
+        self.assertEqual(V5._normalize_tool_args("   ", ""), "{}")
+
+    def test_parse_tool_args_dict_edge_cases(self):
+        # Nested dicts + lists merge across multi-object streams without mutating source
+        merged = V5.parse_tool_args_dict(
+            '{"opts":{"path":"C:\\\\al"},"tags":["a"]}{"opts":{"path":"ice","deep":true},"tags":["b"]}'
+        )
+        self.assertEqual(merged, {"opts": {"path": r"C:\alice", "deep": True}, "tags": ["a", "b"]})
+        # Truncated second object must return None (fail-closed)
+        self.assertIsNone(V5.parse_tool_args_dict('{"cmd":"echo 1"}{"cmd":"echo 2'))
+        # Non-dict JSON (array / primitive) must return None
+        self.assertIsNone(V5.parse_tool_args_dict('[1, 2]'))
+        self.assertIsNone(V5.parse_tool_args_dict('{"cmd":"a"}[1,2]'))
+
+    def test_v5_tool_call_delta_parallel_without_index_and_dict_delta(self):
+        """Parallel v5 tool_call_delta frames without explicit index must not collide by tool_call_id,
+        and dict-typed arguments_delta / trailing '{}' must be handled cleanly."""
+        sse_lines = [
+            "event:tool_call_delta\n",
+            'data:{"tool_call_id":"call_a","tool_name":"exec_command","arguments_delta":{"cmd":"echo "}}\n',
+            "event:tool_call_delta\n",
+            'data:{"tool_call_id":"call_a","arguments_delta":"{\\"cmd\\":\\"one\\"}"}\n',
+            "event:tool_call_delta\n",
+            'data:{"tool_call_id":"call_b","tool_name":"exec_command","arguments_delta":"{\\"cmd\\":\\"echo \\"}"}\n',
+            "event:tool_call_delta\n",
+            'data:{"tool_call_id":"call_b","arguments_delta":"{\\"cmd\\":\\"two\\"}"}\n',
+            "event:request_completion\n",
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        v5_resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), None, {"exec_command": "exec_command"}, 1, store=self.store
+        )
+        deltas = list(V5.iter_v5_deltas(v5_resp))
+        tc_deltas = [d["tool_calls"] for d, _, _ in deltas if d and "tool_calls" in d]
+        self.assertEqual(len(tc_deltas), 1)
+        calls = tc_deltas[0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["id"], "call_a")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"cmd": "echo one"})
+        self.assertEqual(calls[1]["id"], "call_b")
+        self.assertEqual(json.loads(calls[1]["function"]["arguments"]), {"cmd": "echo two"})
+
+    def test_v5_tool_call_delta_truncated_args_with_trailing_empty_obj_fails_closed(self):
+        """A truncated JSON fragment followed by '{}' must raise invalid_args_cls instead of yielding '{}'."""
+        sse_lines = [
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_bad","tool_name":"exec_command","arguments_delta":"{\\"cmd\\": \\"cd C:\\\\\\\\de"}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"arguments_delta":"{}"}\n',
+            "event:request_completion\n",
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        v5_resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), None, {"exec_command": "exec_command"}, 1, store=self.store
+        )
+        with self.assertRaises(P.InvalidToolArguments):
+            list(P._solo_deltas(v5_resp))
+
+    def test_v3_agent_deltas_merges_raw_json_fragments_and_concatenated_chunks(self):
+        """v3/create_agent_task must concatenate raw JSON fragments (not overwrite slot['args']),
+        merge mixed dict + multi-JSON string chunks, and attach id-less continuation frames."""
+        raw = FakeStream([
+            "event:tool_call\n",
+            "data:" + json.dumps({
+                "toolcall_id": "call_frag",
+                "tool_name": "mcp_codex_exec_command",
+                "arguments": '{"cmd":"cd C:\\\\Users\\\\',
+            }) + "\n",
+            "event:tool_call\n",
+            "data:" + json.dumps({
+                "toolcall_id": "",
+                "arguments": 'alice"}',
+            }) + "\n",
+            "event:tool_call\n",
+            "data:" + json.dumps({
+                "toolcall_id": "call_frag",
+                "arguments": '{"cmd":"\\\\proj"}{"tty":true}',
+            }) + "\n",
+            "event:turn_completion\n",
+            'data:{"task_completion":false}\n',
+        ])
+        resp = V5.V3AgentStreamResponse(
+            raw, None, {"mcp_codex_exec_command": "exec_command"}, turn_count=1, store=self.store
+        )
+        out = list(P._solo_deltas(resp))
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        self.assertEqual(len(tcs[0]), 1)
+        self.assertEqual(tcs[0][0]["id"], "call_frag")
+        args = json.loads(tcs[0][0]["function"]["arguments"])
+        self.assertEqual(args, {"cmd": r"cd C:\Users\alice\proj", "tty": True})
+
+    def test_llm_utils_chat_solo_deltas_merges_multi_json_object_chunks(self):
+        """Fallback v3/llm_utils_chat path (_solo_deltas + _solo_tool_calls) must also merge
+        concatenated per-key JSON-object deltas and accept dict arguments."""
+        sse_lines = [
+            'data:{"tool_calls":[{"index":0,"id":"call_u1","function_call":{"name":"exec_command","arguments":"{\\"cmd\\": \\"cd C:\\\\\\\\Users\\\\\\\\al\\"}"}}]}\n',
+            'data:{"tool_calls":[{"index":0,"function_call":{"arguments":"{\\"cmd\\": \\"ice\\\\\\\\.codex\\"}"}}]}\n',
+            'data:{"tool_calls":[{"index":0,"function_call":{"arguments":{"tty":true,"yield_time_ms":3000}}}]}\n',
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        out = list(P._solo_deltas(FakeStream(sse_lines)))
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        args = json.loads(tcs[0][0]["function"]["arguments"])
+        self.assertEqual(args, {"cmd": r"cd C:\Users\alice\.codex", "tty": True, "yield_time_ms": 3000})
+
+    def test_llm_utils_chat_solo_tool_calls_rejects_truncated_and_non_dict(self):
+        """_solo_tool_calls must still fail-closed on truncated multi-JSON or non-dict JSON."""
+        with self.assertRaises(RuntimeError):
+            P._solo_tool_calls({0: {"id": "c1", "name": "exec_command", "arguments": '{"cmd":"a"}{"cmd":"b'}})
+        with self.assertRaises(RuntimeError):
+            P._solo_tool_calls({0: {"id": "c2", "name": "exec_command", "arguments": '[1, 2]'}})
+        with self.assertRaises(RuntimeError):
+            P._solo_tool_calls({0: {"id": "c3", "name": "exec_command", "arguments": '   '}})
+
+    def test_normalize_tool_args_rejects_truncated_prefix_followed_by_partial_delta(self):
+        """Truncated prefix + non-empty partial delta (different key or continuation) must NOT
+        fall back to last_chunk and silently drop the truncated prefix."""
+        # Truncated cmd + trailing {tty, yield_time_ms}
+        with self.assertRaises(ValueError):
+            V5._normalize_tool_args(
+                '{"cmd": "cd C:\\\\Users\\\\de{"tty": true, "yield_time_ms": 3000}',
+                '{"tty": true, "yield_time_ms": 3000}',
+            )
+        # Truncated cmd + continuation delta of same key (not a full snapshot)
+        with self.assertRaises(ValueError):
+            V5._normalize_tool_args(
+                '{"cmd": "cd C:\\\\Users\\\\de{"cmd": "anc\\\\.codex"}',
+                '{"cmd": "anc\\\\.codex"}',
+            )
+        # Valid chunk 1 + truncated chunk 2 + trailing partial delta
+        with self.assertRaises(ValueError):
+            V5._normalize_tool_args(
+                '{"cmd": "cd C:\\\\Users\\\\de"}{"cmd": "anc{"tty": true}',
+                '{"tty": true}',
+            )
+        # parse_tool_args_dict also accepts dict directly without mutating caller's dict
+        src = {"cmd": "echo hi", "nested": {"a": 1}}
+        parsed = V5.parse_tool_args_dict(src)
+        self.assertEqual(parsed, src)
+        parsed["nested"]["a"] = 999
+        self.assertEqual(src["nested"]["a"], 1)
+
+    def test_v5_tool_call_delta_parallel_fixed_index_zero_by_tool_call_id(self):
+        """Parallel v5 tool_call_delta frames with duplicate index=0 but distinct tool_call_id
+        must route to separate slots even when interleaved."""
+        sse_lines = [
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_a","tool_name":"exec_command","arguments_delta":"{\\"cmd\\":\\"echo 1\\"}"}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_b","tool_name":"read_file","arguments_delta":"{\\"path\\":\\"a.txt\\"}"}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_a","arguments_delta":"{\\"tty\\":true}"}\n',
+            "event:request_completion\n",
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        v5_resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), None,
+            {"exec_command": "exec_command", "read_file": "read_file"}, 1, store=self.store
+        )
+        deltas = list(V5.iter_v5_deltas(v5_resp))
+        tc_deltas = [d["tool_calls"] for d, _, _ in deltas if d and "tool_calls" in d]
+        self.assertEqual(len(tc_deltas), 1)
+        calls = tc_deltas[0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["id"], "call_a")
+        self.assertEqual(calls[0]["function"]["name"], "exec_command")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"cmd": "echo 1", "tty": True})
+        self.assertEqual(calls[1]["id"], "call_b")
+        self.assertEqual(calls[1]["function"]["name"], "read_file")
+        self.assertEqual(json.loads(calls[1]["function"]["arguments"]), {"path": "a.txt"})
+
+    def test_llm_utils_chat_solo_deltas_parallel_without_or_duplicate_index(self):
+        """v3/llm_utils_chat _solo_deltas must not collide parallel tool calls when index is
+        omitted or duplicated as 0 across distinct call ids."""
+        sse_lines = [
+            'data:{"tool_calls":[{"id":"call_u1","function_call":{"name":"exec_command","arguments":"{\\"cmd\\":\\"echo 1\\"}"}}]}\n',
+            'data:{"tool_calls":[{"id":"call_u2","function_call":{"name":"read_file","arguments":"{\\"path\\":\\"b.txt\\"}"}}]}\n',
+            'data:{"tool_calls":[{"index":0,"id":"call_u1","function_call":{"arguments":"{\\"tty\\":true}"}}]}\n',
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        out = list(P._solo_deltas(FakeStream(sse_lines)))
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        calls = tcs[0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["id"], "call_u1")
+        self.assertEqual(calls[0]["function"]["name"], "exec_command")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"cmd": "echo 1", "tty": True})
+        self.assertEqual(calls[1]["id"], "call_u2")
+        self.assertEqual(calls[1]["function"]["name"], "read_file")
+        self.assertEqual(json.loads(calls[1]["function"]["arguments"]), {"path": "b.txt"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.1"
+VERSION = "1.14.2"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6571,21 +6571,32 @@ def _solo_tool_calls(slots):
         if not name:
             raise RuntimeError("solo tool_calls 缺少 function name（index=%s）" % index)
         arguments = str(slot.get("arguments") or "")
-        if not arguments:
+        if not arguments.strip():
             raise RuntimeError("solo tool_calls 缺少 arguments（%s）" % name)
         # 上游是增量拼接的 arguments；截断/畸形时绝不能当成可执行调用发下去
+        # 兼容部分 Trae 端点流式吐出多个独立 JSON 对象增量（如 '{"cmd":"a"}{"cmd":"b"}{"tty":true}'）
+        parsed = None
         try:
             parsed = json.loads(arguments)
         except Exception:
-            raise RuntimeError("solo tool_calls 的 arguments 不是完整 JSON（%s）: %s"
-                               % (name, arguments[:120]))
-        if not isinstance(parsed, dict):
-            raise RuntimeError("solo tool_calls 的 arguments 不是 JSON 对象（%s）" % name)
+            parsed = None
+        if isinstance(parsed, dict):
+            normalized_args = arguments
+        else:
+            import trae_v5_client
+            merged = trae_v5_client.parse_tool_args_dict(arguments)
+            if isinstance(merged, dict):
+                normalized_args = json.dumps(merged, ensure_ascii=False)
+            elif parsed is not None:
+                raise RuntimeError("solo tool_calls 的 arguments 不是 JSON 对象（%s）" % name)
+            else:
+                raise RuntimeError("solo tool_calls 的 arguments 不是完整 JSON（%s）: %s"
+                                   % (name, arguments[:120]))
         out.append({
             "index": index,
             "id": str(slot.get("id") or "") or ("call_" + uuid.uuid4().hex[:24]),
             "type": "function",
-            "function": {"name": name, "arguments": arguments},
+            "function": {"name": name, "arguments": normalized_args},
         })
     return out
 
@@ -7023,18 +7034,22 @@ def _solo_deltas(resp):
         for call in event.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
-            try:
-                index = int(call.get("index") or 0)
-            except (TypeError, ValueError):
-                index = 0
+            import trae_v5_client as _v5_slot
+            index = _v5_slot.resolve_tool_slot_index(
+                tool_slots, call.get("index"), call.get("id")
+            )
             slot = tool_slots.setdefault(index, {"id": "", "name": "", "arguments": ""})
             if call.get("id"):
                 slot["id"] = str(call["id"])
             fn = call.get("function_call")
+            if not isinstance(fn, dict):
+                fn = call.get("function")
             if isinstance(fn, dict):
                 if fn.get("name"):
                     slot["name"] = str(fn["name"])
                 fragment = fn.get("arguments")
+                if isinstance(fragment, dict):
+                    fragment = json.dumps(fragment, ensure_ascii=False)
                 if isinstance(fragment, str) and fragment:
                     slot["arguments"] += fragment
         if event.get("finish_reason"):

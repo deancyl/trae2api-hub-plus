@@ -1,3 +1,25 @@
+## [1.14.2] - 2026-12-15
+
+### 修复：全链路工具调用参数流式合并与并行槽位防串台（彻底根治命令前半段截断 / 丢 `cmd`）
+
+**现象**：当 Trae CN 主端点 `/api/agent/v5/generate` 从 502 恢复后，网关切回 `v5/generate`，工具调用命令前半段被截断（如仅剩 `4444555566667777`、`anc\.codex\sessions`），甚至后续块为 `{"tty": true, "yield_time_ms": 3000}` 时整个 `cmd` 字段丢失。
+
+**根因与同类问题全链路审计**：
+
+1. **`v5/generate` 多 JSON 对象增量合并缺失**：`v5/generate` 的 `tool_call_delta` 与 `v3/create_agent_task` 一样按多个独立 JSON 对象流式推送（如 `{"cmd":"cd C:\\de"}` + `{"cmd":"anc"}` + `{"tty":true}`）；旧 `_normalize_tool_args()` 对拼接后的 `Extra data` 报错后直接回退 `last_chunk`，静默丢弃前面所有分块；
+2. **截断前缀 + 局部增量静默丢字段风险**：若前段 JSON 截断且尾块是非空局部字段增量（如 `{"tty": true}`），宽松的 `last_chunk` 兜底仍会静默丢失被截断的 `cmd`；
+3. **并行工具调用槽位串台（`v5/generate` 与 `v3/llm_utils_chat`）**：当并行工具调用省略 `index` 或固定返回 `index: 0` 但 `tool_call_id`/`id` 不同时，旧逻辑直接复用槽位 0 导致覆盖串台；
+4. **`v3/llm_utils_chat` 空白参数绕过**：`_solo_tool_calls` 仅判 `if not arguments:`，空白串会落入解析变成空 `{}` 而非 fail-closed；
+5. **测试账号路径防泄漏**（`af486eb`）：`Account.__init__` 仅传 `path` 未传 `directory` 时自动从 `path` 推导 `self.directory`，杜绝单测假账号写入真实 `accounts/` 目录。
+
+**修复**（`trae_v5_client.py` / `trae_proxy.py` / `trae_accounts.py`）：
+
+- **统一多 JSON 对象流式解析 `parse_tool_args_dict()`**：使用 `json.JSONDecoder().raw_decode()` + `_merge_v3_tool_args()`（深拷贝防共享引用污染），统一覆盖 `v5/generate`、`v3/create_agent_task`、`v3/llm_utils_chat` 三条 SOLO 路径；
+- **收紧 `_normalize_tool_args()` 严格 fail-closed**：仅当尾块 `last` 字面覆盖被截断前缀（`text.endswith(last)` 且 `last.startswith(prefix)`）时才视为完整快照；其余截断 + 局部增量/空 `{}` 一律抛 `ValueError`（上层转为 `InvalidToolArguments`），绝不静默丢参数；
+- **统一并行槽位解析 `resolve_tool_slot_index()`**：优先按 `tool_call_id`/`id` 路由，遇 `index` 冲突或省略自动分配新槽位，`iter_v5_deltas` 与 `_solo_deltas` 共用；
+- **`_solo_tool_calls` 空白参数拦截**：改为 `arguments.strip()` 判空；
+- 新增全链路专项回归测试（`test_v5_client.py` 扩展至 55 项，全量回归 376/376 通过）。
+
 ## [1.14.1] - 2026-12-15
 
 ### 修复：上游空返回（内容审核静默拦截）连坐冻结账号，误报 `503 no usable account`
