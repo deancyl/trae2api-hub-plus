@@ -1,3 +1,17 @@
+## [1.13.9] - 2026-12-15
+
+### 修复
+
+- **彻底修复 Windows 11 系统托盘右键菜单无法正常弹出/点击失效与 401 鉴权报错**：
+  - `tools/tray/Trae2APIHubTray.cs`：遵循微软 KB135788 / Win32 托盘规范，将 `_notifyIcon.ContextMenuStrip` 置空并改由 `_notifyIcon.MouseUp`（`MouseButtons.Right`）显式调用 `SetForegroundWindow(this.Handle)` → `_menu.Show(Cursor.Position)` → `PostMessage(this.Handle, WM_NULL, ...)`，彻底解决 Win11 下 `WS_EX_NOACTIVATE` 隐形窗体导致托盘右键菜单无法获焦、弹不出或点击外部不消失的问题。
+  - **本机回环托盘令牌鉴权（`X-Tray-Token`）**：`trae_proxy.py` 启动时在 `data/.tray-token`（已在 `.gitignore` 中）原子生成 32 字节随机令牌，`_panel_ok()` 仅对本机回环（`127.0.0.1`）且常量时间匹配 `X-Tray-Token` 的托盘管理请求放行；`Trae2APIHubTray.cs` 自动携带 `X-Tray-Token`，彻底解决开启看板密码后右键「刷新积分 (校准)」「刷新模型池 (同步 Codex)」返回 `401 Unauthorized` 的问题。
+  - 修复 `OnRefreshModels()` 直接调用 `POST /models/refresh`（`{"sync_codex":true}`），移除旧版用硬编码 `"trae-hub-local"` 调用 `/agents/apply` 的冗余逻辑，并为桌面启动动作补充错误气泡提示。
+
+### 验证
+
+- 重新编译 `data\Trae2APIHubTray.exe` 并热重启网关（`v1.13.9`）与托盘进程，实测本机 `data\.tray-token`（64 hex）携带 `X-Tray-Token` 调用 `POST /models/refresh` 返回 `200 OK`。
+- `test_v5_client`（17/17 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.8] - 2026-12-15
 
 ### 修复

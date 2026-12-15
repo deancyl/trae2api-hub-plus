@@ -83,9 +83,16 @@ namespace Trae2APIHubTray
         private const int WM_POWERBROADCAST = 0x0218;
         private const int PBT_APMRESUMESUSPEND = 0x0007;
         private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+        private const uint WM_NULL = 0x0000;
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
         private readonly uint _wmTaskbarCreated;
         private readonly string _hubDir;
@@ -120,7 +127,7 @@ namespace Trae2APIHubTray
         private volatile bool _isRunning;
         private volatile int _accountsReady;
         private volatile int _accountsTotal;
-        private string _version = "1.12.4";
+        private string _version = "1.13.9";
         private string _realm = "cn";
         private string _creditsText = "--";
         private int _pollBusy = 0;
@@ -181,9 +188,10 @@ namespace Trae2APIHubTray
             {
                 Icon = _currentIcon,
                 Text = "Trae2API-Hub (初始化...)",
-                ContextMenuStrip = _menu,
+                ContextMenuStrip = null,
                 Visible = true
             };
+            _notifyIcon.MouseUp += OnNotifyIconMouseUp;
             _notifyIcon.DoubleClick += OnOpenDashboard;
 
             _pollTimer = new System.Windows.Forms.Timer { Interval = 8000 };
@@ -252,6 +260,25 @@ namespace Trae2APIHubTray
             }
             catch
             {
+            }
+        }
+
+        private void OnNotifyIconMouseUp(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                try
+                {
+                    SetForegroundWindow(this.Handle);
+                    _miAutoStart.Checked = File.Exists(GetStartupShortcutPath());
+                    UpdateUiLabels();
+                    RefreshStatusAsync();
+                    _menu.Show(Cursor.Position);
+                    PostMessage(this.Handle, WM_NULL, IntPtr.Zero, IntPtr.Zero);
+                }
+                catch
+                {
+                }
             }
         }
 
@@ -396,14 +423,21 @@ namespace Trae2APIHubTray
 
         private void OnOpenDashboard(object sender, EventArgs e)
         {
-            string guiVbs = Path.Combine(_hubDir, "launch-gui.vbs");
-            if (File.Exists(guiVbs))
+            try
             {
-                StartHidden("wscript.exe", "\"" + guiVbs + "\"", _hubDir);
+                string guiVbs = Path.Combine(_hubDir, "launch-gui.vbs");
+                if (File.Exists(guiVbs))
+                {
+                    StartHidden("wscript.exe", "\"" + guiVbs + "\"", _hubDir);
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(_baseUrl + "/") { UseShellExecute = true });
+                }
             }
-            else
+            catch (Exception ex)
             {
-                Process.Start(new ProcessStartInfo(_baseUrl + "/") { UseShellExecute = true });
+                ShowBalloon("打开看板失败", ex.Message, ToolTipIcon.Error);
             }
         }
 
@@ -465,19 +499,14 @@ namespace Trae2APIHubTray
             {
                 try
                 {
-                    string raw = HttpRequest("POST", _baseUrl + "/models/refresh", "{}", 15000);
+                    string raw = HttpRequest("POST", _baseUrl + "/models/refresh", "{\"sync_codex\":true}", 15000);
                     Dictionary<string, object> res = _json.Deserialize<Dictionary<string, object>>(raw);
-                    int count = (res != null && res.ContainsKey("count")) ? Convert.ToInt32(res["count"]) : 0;
-
-                    string applyBody = _json.Serialize(new Dictionary<string, object>
-                    {
-                        { "client", "codex" },
-                        { "base_url", _baseUrl + "/v1" },
-                        { "api_key", "trae-hub-local" }
-                    });
-                    HttpRequest("POST", _baseUrl + "/agents/apply", applyBody, 10000);
-
-                    ShowBalloon("模型池已更新", "已同步 " + count + " 个模型并更新 Codex Catalog。", ToolTipIcon.Info);
+                    int added = (res != null && res.ContainsKey("added_solo_models")) ? Convert.ToInt32(res["added_solo_models"]) : 0;
+                    bool syncedCodex = res != null && res.ContainsKey("codex_catalog") && res["codex_catalog"] != null;
+                    string msg = syncedCodex
+                        ? ("模型目录已刷新（新增 " + added + " 个 SOLO 模型），并已同步 Codex Catalog。")
+                        : ("模型目录已刷新（新增 " + added + " 个 SOLO 模型），Codex Catalog 无需变更。");
+                    ShowBalloon("模型池已更新", msg, ToolTipIcon.Info);
                 }
                 catch (Exception ex)
                 {
@@ -706,12 +735,36 @@ namespace Trae2APIHubTray
             }
         }
 
+        private string ReadTrayToken()
+        {
+            try
+            {
+                string tokPath = Path.Combine(_hubDir, "data", ".tray-token");
+                if (File.Exists(tokPath))
+                {
+                    return File.ReadAllText(tokPath, Encoding.UTF8).Trim();
+                }
+            }
+            catch
+            {
+            }
+            return string.Empty;
+        }
+
         private string HttpRequest(string method, string url, string body, int timeoutMs)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = method;
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
+            if (url.StartsWith(_baseUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                string trayTok = ReadTrayToken();
+                if (!string.IsNullOrEmpty(trayTok))
+                {
+                    req.Headers["X-Tray-Token"] = trayTok;
+                }
+            }
             if (!string.IsNullOrEmpty(body))
             {
                 byte[] bytes = Encoding.UTF8.GetBytes(body);

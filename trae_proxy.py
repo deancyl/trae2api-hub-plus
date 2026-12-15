@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.8"
+VERSION = "1.13.9"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -735,6 +735,36 @@ USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "reasoning_tokens",
 # "admin"), independent of the /v1 API key. Sessions are signed tokens whose key
 # lives in accounts/settings.json, so a restart no longer forces a re-login.
 PANEL = trae_settings.PanelSessions(lambda: ACCOUNTS_DIR)
+_TRAY_TOKEN = ""
+
+
+def _init_tray_token():
+    """Generate a per-run loopback-only token in data/.tray-token for the local tray companion."""
+    global _TRAY_TOKEN
+    import secrets
+    tok = secrets.token_hex(32)
+    _TRAY_TOKEN = tok
+    try:
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        os.makedirs(data_dir, exist_ok=True)
+        tok_path = os.path.join(data_dir, ".tray-token")
+        tmp_path = tok_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(tok)
+        os.replace(tmp_path, tok_path)
+    except Exception:
+        pass
+    return tok
+
+
+def _tray_token_ok(client_is_loopback, header_val):
+    if not client_is_loopback or not _TRAY_TOKEN:
+        return False
+    cand = (header_val or "").strip()
+    if not cand:
+        return False
+    import hmac
+    return hmac.compare_digest(cand, _TRAY_TOKEN)
 API_KEY_FILE_SET = False
 
 
@@ -10570,7 +10600,9 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get("X-Panel-Token") or "").strip()
 
     def _panel_ok(self):
-        return PANEL.valid(self._panel_token())
+        if PANEL.valid(self._panel_token()):
+            return True
+        return _tray_token_ok(self._client_is_loopback(), self.headers.get("X-Tray-Token"))
 
     def _client_is_loopback(self):
         """agents 写配置只信 loopback：改的是网关本机的文件。"""
@@ -13789,6 +13821,7 @@ def main():
     # 进程生命周期内保持 handler 引用：SetConsoleCtrlHandler 存的是裸指针，
     # 回调被 GC 会在关窗时崩溃。
     _ctrl_handler = install_console_close_handler()
+    _init_tray_token()
     _catalog_watcher = _CatalogAutoSyncWatcher()
     _catalog_watcher.start()
     try:
