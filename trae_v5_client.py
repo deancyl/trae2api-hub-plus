@@ -31,13 +31,48 @@ V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
 V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_]+")
-_V5_REMOTE_AGENT_MODELS = {"Kuka-T"}
+_V5_REMOTE_AGENT_MODELS = {"Kuka-T", "Doubao-Seed-Code", "qwen3.8-flash"}
+_V5_AGENT_TYPE_LOCK = threading.Lock()
+_V5_AGENT_TYPE_CACHE = {}
 
 
 def v5_enabled():
     """Return True unless explicitly disabled via TRAE_V5_ENABLED=0/off/false."""
     raw = str(os.environ.get("TRAE_V5_ENABLED", "1")).strip().lower()
     return raw not in ("0", "false", "off", "no")
+
+
+def v5_strict():
+    """Return True when TRAE_V5_STRICT=1/true/on/yes (block silent v3 fallback on v5 errors)."""
+    raw = str(os.environ.get("TRAE_V5_STRICT", "0")).strip().lower()
+    return raw in ("1", "true", "on", "yes")
+
+
+def clear_agent_type_cache():
+    """Clear runtime-learned model -> v5 agent_type cache (for tests or catalog resets)."""
+    with _V5_AGENT_TYPE_LOCK:
+        _V5_AGENT_TYPE_CACHE.clear()
+
+
+def resolve_v5_agent_type(model_key, remote_agent_models=None):
+    """Resolve v5 agent_type dynamically from runtime cache -> live catalog -> built-in defaults."""
+    key = str(model_key or "").strip()
+    with _V5_AGENT_TYPE_LOCK:
+        cached = _V5_AGENT_TYPE_CACHE.get(key)
+    if cached:
+        return cached
+    if remote_agent_models is not None and key in remote_agent_models:
+        return "solo_agent_remote"
+    if key in _V5_REMOTE_AGENT_MODELS:
+        return "solo_agent_remote"
+    return "solo_agent_lite"
+
+
+def _remember_v5_agent_type(model_key, agent_type):
+    key = str(model_key or "").strip()
+    if key and agent_type in ("solo_agent_lite", "solo_agent_remote"):
+        with _V5_AGENT_TYPE_LOCK:
+            _V5_AGENT_TYPE_CACHE[key] = agent_type
 
 
 def _extract_text_content(content):
@@ -55,10 +90,29 @@ def _extract_text_content(content):
                     parts.append(t)
                 elif item.get("type") in ("input_text", "output_text") and isinstance(item.get("text"), str):
                     parts.append(item["text"])
+                elif str(item.get("type") or "").strip().lower() in ("image_url", "input_image", "image") or "image_url" in item:
+                    parts.append("[image attached]")
         return "\n".join(parts)
     if content is None:
         return ""
     return str(content)
+
+
+def _message_has_inline_images(msg):
+    if not isinstance(msg, dict):
+        return False
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return False
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        ptype = str(part.get("type") or "").strip().lower()
+        if ptype in ("image_url", "input_image", "image"):
+            return True
+        if "image_url" in part:
+            return True
+    return False
 
 
 def payload_has_inline_images(payload):
@@ -66,20 +120,43 @@ def payload_has_inline_images(payload):
     if not isinstance(payload, dict):
         return False
     for msg in payload.get("messages") or []:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            ptype = str(part.get("type") or "").strip().lower()
-            if ptype in ("image_url", "input_image", "image"):
-                return True
-            if "image_url" in part:
-                return True
+        if _message_has_inline_images(msg):
+            return True
     return False
+
+
+def payload_has_active_turn_images(payload):
+    """Return True only if the active (latest) turn carries inline image parts.
+
+    Historical screenshots from earlier turns must NOT permanently evict a long
+    Codex thread off v5/generate onto legacy v3/llm_utils_chat (which produces
+    blank project names and '—' models in Trae CN billing details).
+    """
+    if not isinstance(payload, dict):
+        return False
+    msgs = [m for m in (payload.get("messages") or []) if isinstance(m, dict)]
+    if not msgs:
+        return False
+    # Ignore trailing system/developer notices (e.g. Codex <image_resize_notice>)
+    idx = len(msgs) - 1
+    while idx >= 0 and str(msgs[idx].get("role") or "").strip().lower() in ("system", "developer"):
+        idx -= 1
+    if idx < 0:
+        return False
+    last_role = str(msgs[idx].get("role") or "").strip().lower()
+    if last_role == "tool":
+        while idx >= 0:
+            role = str(msgs[idx].get("role") or "").strip().lower()
+            if role == "tool":
+                if _message_has_inline_images(msgs[idx]):
+                    return True
+                idx -= 1
+            elif role in ("system", "developer"):
+                idx -= 1
+            else:
+                break
+        return False
+    return _message_has_inline_images(msgs[idx])
 
 
 def _deterministic_oid(seed):
@@ -349,7 +426,7 @@ def _trailing_tool_messages(turns):
 
 
 def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None,
-                     force_fresh=False):
+                     force_fresh=False, agent_type_override=None, remote_agent_models=None):
     """Build a /api/agent/v5/generate JSON request body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -496,7 +573,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         })
         user_txt = "Continue based on the latest tool outputs above."
 
-    agent_type = "solo_agent_remote" if model_key in _V5_REMOTE_AGENT_MODELS else "solo_agent_lite"
+    agent_type = agent_type_override or resolve_v5_agent_type(model_key, remote_agent_models=remote_agent_models)
     if agent_type == "solo_agent_remote" and caps is not None:
         raw_rules.append({
             "file_path": "TOOL_ROUTING.md",
@@ -624,18 +701,22 @@ _V5_TRANSIENT_CODES = frozenset((500, 502, 503, 504))
 
 
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
-                 timeout=180, client_meta=None, store=None):
+                 timeout=180, client_meta=None, store=None, remote_agent_models=None):
     """Open a streaming POST /api/agent/v5/generate request.
 
-    If a cached continuation (tool_results / user_followup) fails with a stale-pod
-    or gateway 5xx error (e.g. TLB 502 Bad Gateway on a long-lived Kuka-T session),
-    evict the stale session state and transparently retry once with a fresh
-    conversation_id and CONVERSATION_HISTORY.md bootstrap.
+    Resilience:
+    1. If a cached continuation (tool_results / user_followup) fails with a stale-pod
+       or gateway 5xx error, evict the stale session state and transparently retry
+       once with a fresh conversation_id and CONVERSATION_HISTORY.md bootstrap.
+    2. If a fresh request fails with HTTP 400 (e.g. Trae moved or added a model to
+       solo_agent_remote vs solo_agent_lite), automatically flip agent_type once
+       and cache the winning agent_type for future requests on this model.
     """
     used_store = store if store is not None else SESSION_STORE
     body, state, full_to_orig, meta = build_v5_request(
         account, payload, model_key,
         display_name=display_name, session_key=session_key, store=used_store,
+        remote_agent_models=remote_agent_models,
     )
     headers = build_v5_headers(account, client_meta=client_meta)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -657,11 +738,32 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 account, payload, model_key,
                 display_name=display_name, session_key=session_key,
                 store=used_store, force_fresh=True,
+                remote_agent_models=remote_agent_models,
             )
             headers = build_v5_headers(account, client_meta=client_meta)
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
             raw_resp = urllib.request.urlopen(req, timeout=timeout)
+        elif exc.code == 400 and meta.get("mode") == "fresh":
+            cur_agent = ((body.get("run_context") or {}).get("agent") or {}).get("agent_type")
+            alt_agent = "solo_agent_remote" if cur_agent == "solo_agent_lite" else "solo_agent_lite"
+            try:
+                exc.close()
+            except Exception:
+                pass
+            body2, state2, full_to_orig2, meta2 = build_v5_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True,
+                agent_type_override=alt_agent,
+                remote_agent_models=remote_agent_models,
+            )
+            headers2 = build_v5_headers(account, client_meta=client_meta)
+            data2 = json.dumps(body2, ensure_ascii=False).encode("utf-8")
+            req2 = urllib.request.Request(V5_GENERATE_URL, data=data2, headers=headers2, method="POST")
+            raw_resp = urllib.request.urlopen(req2, timeout=timeout)
+            _remember_v5_agent_type(model_key, alt_agent)
+            state, full_to_orig, meta = state2, full_to_orig2, meta2
         else:
             raise
     return V5StreamResponse(

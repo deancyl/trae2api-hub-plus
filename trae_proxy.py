@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.10"
+VERSION = "1.13.11"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6799,10 +6799,14 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
     except Exception:
         trae_v5_client = None
 
+    has_active_img = (
+        trae_v5_client.payload_has_active_turn_images(payload)
+        if trae_v5_client is not None else False
+    )
     use_v5 = (
         trae_v5_client is not None
         and trae_v5_client.v5_enabled()
-        and not trae_v5_client.payload_has_inline_images(payload)
+        and not has_active_img
     )
     if use_v5:
         uid = str(getattr(account, "uid", "") or "").strip()
@@ -6817,6 +6821,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 session_key=session_key,
                 timeout=timeout,
                 client_meta=_detect_trae_cn_client_meta(),
+                remote_agent_models=SOLO_AGENT_ONLY,
             )
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -6835,16 +6840,21 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     pass
             if terminal is not None:
                 raise terminal from exc
-            if model_key == "Kuka-T" and int(exc.code) < 500:
+            if (model_key in SOLO_AGENT_ONLY and int(exc.code) < 500) or trae_v5_client.v5_strict():
                 raise UpstreamStatus(
                     int(exc.code),
-                    "v5 Kuka-T HTTP %s: %s" % (exc.code, _summarize_http_detail(detail)),
+                    "v5 %s HTTP %s: %s" % (model_key, exc.code, _summarize_http_detail(detail)),
                 ) from exc
             log("solo: v5/generate HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
         except Exception as exc:
+            if trae_v5_client.v5_strict():
+                raise UpstreamStatus(502, "v5 %s error: %s" % (model_key, str(exc)[:200])) from exc
             log("solo: v5/generate error on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
+    elif has_active_img:
+        log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
+            % (model_key,), level="INFO", tag="chat")
 
     return _open_solo_chat_fallback(
         account, payload, model_key,

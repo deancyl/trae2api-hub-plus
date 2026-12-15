@@ -559,6 +559,104 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(len(chat["messages"]), 1)
         self.assertIn("frame check ok", str(chat["messages"][0]["content"]))
 
+    def test_active_turn_image_detection_ignores_historical_images(self):
+        """Historical inline images must NOT evict subsequent text/tool turns from v5/generate."""
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        # Turn 1 had a tool image, Turn 2 is plain text -> active turn has NO image!
+        hist_only = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "inspect frame"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": [{"type": "image_url", "image_url": {"url": png}}]},
+                {"role": "assistant", "content": "looks good"},
+                {"role": "user", "content": "now write the summary"},
+            ],
+        }
+        self.assertTrue(V5.payload_has_inline_images(hist_only))
+        self.assertFalse(V5.payload_has_active_turn_images(hist_only))
+
+        # Active trailing tool turn carries a fresh image -> True
+        active_tool_img = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "inspect frame"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": [{"type": "input_image", "image_url": png}]},
+            ],
+        }
+        self.assertTrue(V5.payload_has_active_turn_images(active_tool_img))
+
+        # Active trailing user turn carries a fresh image -> True
+        active_user_img = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "what is this"}, {"type": "image_url", "image_url": {"url": png}}]},
+            ],
+        }
+        self.assertTrue(V5.payload_has_active_turn_images(active_user_img))
+
+    def test_dynamic_agent_type_and_400_self_healing_cache(self):
+        """Any future/renamed model dynamically resolves agent_type and auto-flips on HTTP 400."""
+        V5.clear_agent_type_cache()
+        # 1. Dynamic remote_agent_models set (e.g. from Trae catalog sync) is respected without hardcoding
+        self.assertEqual(
+            V5.resolve_v5_agent_type("Future-Model-X", remote_agent_models={"Future-Model-X"}),
+            "solo_agent_remote",
+        )
+        self.assertEqual(
+            V5.resolve_v5_agent_type("Future-Lite-Y", remote_agent_models={"Future-Model-X"}),
+            "solo_agent_lite",
+        )
+
+        # 2. HTTP 400 on solo_agent_lite auto-flips to solo_agent_remote and caches the winner
+        import io
+        import urllib.error
+
+        seen_agent_types = []
+
+        def fake_urlopen(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            atype = body["run_context"]["agent"]["agent_type"]
+            seen_agent_types.append(atype)
+            if atype == "solo_agent_lite":
+                raise urllib.error.HTTPError(
+                    V5.V5_GENERATE_URL, 400, "Bad Request", {},
+                    io.BytesIO(b'{"code":4001,"message":"param is invalid"}'),
+                )
+            return FakeStream(["event:output_text_delta\n", 'data:{"delta":"ok"}\n', "event:request_completion\n", 'data:{"status":"completed"}\n'])
+
+        payload = {"model": "BrandNew-M9", "messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            resp1 = V5.open_v5_chat(self.acc, payload, "brandnew-m9", store=self.store)
+            resp1.close()
+            # Second call hits cached solo_agent_remote directly without another 400
+            resp2 = V5.open_v5_chat(self.acc, payload, "brandnew-m9", store=self.store)
+            resp2.close()
+
+        self.assertEqual(seen_agent_types, ["solo_agent_lite", "solo_agent_remote", "solo_agent_remote"])
+        self.assertEqual(V5.resolve_v5_agent_type("brandnew-m9"), "solo_agent_remote")
+        V5.clear_agent_type_cache()
+
+    def test_v5_strict_blocks_silent_v3_fallback_on_5xx(self):
+        """When TRAE_V5_STRICT=1 and v5/generate returns 502, raise UpstreamStatus instead of silent v3 fallback."""
+        import io
+        import urllib.error
+
+        def fake_v5_502(*args, **kwargs):
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 502, "Bad Gateway", {},
+                io.BytesIO(b"<html><title>502 Bad Gateway</title><body>TLB</body></html>"),
+            )
+
+        payload = {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "1"}), \
+             mock.patch.object(V5, "open_v5_chat", side_effect=fake_v5_502), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to v3")):
+            with self.assertRaises(P.UpstreamStatus) as ctx:
+                P._open_solo_upstream(self.acc, payload, "minimax-m4")
+        self.assertEqual(ctx.exception.status, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

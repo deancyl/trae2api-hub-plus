@@ -1,3 +1,21 @@
+## [1.13.11] - 2026-12-15
+
+### 修复与增强
+
+- **根治带历史截图的长会话被永久踢出 `v5/generate` 导致账单「项目名称空白 / 模型 `—`」**：
+  - 根因：旧版 `_open_solo_upstream()` 使用 `payload_has_inline_images(payload)` 扫描整条会话历史，一旦 Codex 线程在任意历史轮次调用过一次 `view_image`，余下数百轮纯文本/普通工具回合全被强制跳过 `v5/generate` 直落 `v3/llm_utils_chat`，导致 Trae CN 官网消耗明细持续出现空白项目名与 `—` 模型。
+  - 修复：`trae_v5_client.py` 新增 `payload_has_active_turn_images(payload)`，仅检查当前最新一轮（末尾 `user` 或末尾连续 `tool` 回执，忽略 `<image_resize_notice>` 等尾部 `system`/`developer` 通知）是否新带内联图片；历史轮次的旧图在引导上下文中保留 `[image attached]` 占位符，不再阻碍走 `v5/generate`。
+- **动态模型分组感知 + HTTP 400 `agent_type` 双向自动自愈（彻底防后续模型变化复发）**：
+  - 移除 `trae_v5_client.py` 仅硬编码 `Kuka-T` 的限制：新增 `resolve_v5_agent_type(model_key, remote_agent_models=...)` 实时读取由 `_sync_dynamic_solo_models()` 同步的动态 `SOLO_AGENT_ONLY` 目录与运行时自愈缓存 `_V5_AGENT_TYPE_CACHE`。
+  - 在 `open_v5_chat()` 中新增 HTTP 400 双向自愈：当未来 Trae 新增模型或调整某模型在 `solo_agent_lite` / `solo_agent_remote` 间的分组时，遇 400 自动翻转 `agent_type` 重试 `v5/generate` 并持久化缓存到内存，后续请求直接命中，零改代码即可免疫模型池变更。
+  - 解除 `trae_proxy.py` 对 `Kuka-T` 的特判，统一泛化至动态 `SOLO_AGENT_ONLY`。
+- **传输路由透明日志与可选 `TRAE_V5_STRICT=1` 防滑入开关**：
+  - 记录明确路由原因日志（如当前轮带图切 v3 / v5 5xx 降级 v3）；新增 `TRAE_V5_STRICT=1`（默认 `0` 保证上游 v5 集群 TLB 502 期间不断流；开启后严格禁止静默滑入 `v3/llm_utils_chat`）。
+
+### 验证
+
+- `test_v5_client`（22/22 OK，新增 `test_active_turn_image_detection_ignores_historical_images`、`test_dynamic_agent_type_and_400_self_healing_cache`、`test_v5_strict_blocks_silent_v3_fallback_on_5xx`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.10] - 2026-12-15
 
 ### 修复
