@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.7"
+VERSION = "1.13.8"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6336,6 +6336,61 @@ def _prune_historical_inline_images(raw_messages, max_total_bytes, max_single_by
     return out
 
 
+def _normalize_tool_call_adjacency(raw_messages):
+    """Keep all matching tool outputs contiguous immediately after assistant.tool_calls.
+
+    Codex Desktop may inject developer/system notices (e.g. <image_resize_notice>)
+    between parallel function_call_output items. Defer any interleaved non-tool
+    messages until every expected tool_call_id for that assistant turn is emitted
+    so strict providers (e.g. MiniMax-M4 error 2013) never reject the sequence.
+    """
+    if not isinstance(raw_messages, list) or len(raw_messages) < 3:
+        return raw_messages
+    out = []
+    i = 0
+    n = len(raw_messages)
+    while i < n:
+        msg = raw_messages[i]
+        out.append(msg)
+        i += 1
+        if not isinstance(msg, dict) or str(msg.get("role") or "") != "assistant":
+            continue
+        tcs = msg.get("tool_calls") or []
+        expected = {
+            str(c.get("id") or "").strip()
+            for c in tcs
+            if isinstance(c, dict) and str(c.get("id") or "").strip()
+        }
+        if not expected:
+            continue
+        deferred = []
+        while i < n and expected:
+            nxt = raw_messages[i]
+            if not isinstance(nxt, dict):
+                deferred.append(nxt)
+                i += 1
+                continue
+            nrole = str(nxt.get("role") or "").strip().lower()
+            if nrole == "assistant":
+                break
+            if nrole == "tool":
+                cid = str(nxt.get("tool_call_id") or "").strip()
+                if cid in expected:
+                    out.append(nxt)
+                    expected.discard(cid)
+                    i += 1
+                    continue
+                if not deferred:
+                    out.append(nxt)
+                    i += 1
+                    continue
+            deferred.append(nxt)
+            i += 1
+        if deferred:
+            out.extend(deferred)
+    return out
+
+
 def _solo_messages(payload):
     """调用方 messages -> SOLO messages（保留工具往返需要的消息结构）。
 
@@ -6345,11 +6400,13 @@ def _solo_messages(payload):
       · tool 回执上游要 tool_call_id + name，而 OpenAI 的 tool 消息只有 tool_call_id，
         所以先从历史 assistant.tool_calls 建 id -> name 映射。
     """
-    raw_messages = _prune_historical_inline_images(
-        payload.get("messages") or [],
-        _SOLO_IMAGE_TOTAL_LIMIT,
-        _SOLO_IMAGE_LIMIT,
-        prune_roles=("tool",),
+    raw_messages = _normalize_tool_call_adjacency(
+        _prune_historical_inline_images(
+            payload.get("messages") or [],
+            _SOLO_IMAGE_TOTAL_LIMIT,
+            _SOLO_IMAGE_LIMIT,
+            prune_roles=("tool",),
+        )
     )
     id_to_name = {}
     for item in raw_messages:
@@ -9480,11 +9537,13 @@ def responses_to_chat(payload):
                 # 未知 item 不静默丢弃：丢工具调用会让上游记录不一致
                 log("responses: WARNING unhandled input item type=%r keys=%s"
                     % (itype, sorted(item.keys())[:8]))
-    messages = _prune_historical_inline_images(
-        messages,
-        _SOLO_IMAGE_TOTAL_LIMIT,
-        _SOLO_IMAGE_LIMIT,
-        prune_roles=("tool", "user"),
+    messages = _normalize_tool_call_adjacency(
+        _prune_historical_inline_images(
+            messages,
+            _SOLO_IMAGE_TOTAL_LIMIT,
+            _SOLO_IMAGE_LIMIT,
+            prune_roles=("tool", "user"),
+        )
     )
     chat = {"model": payload.get("model"), "messages": messages}
     for key in ("temperature", "top_p", "seed"):

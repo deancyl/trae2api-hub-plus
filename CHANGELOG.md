@@ -1,3 +1,16 @@
+## [1.13.8] - 2026-12-15
+
+### 修复
+
+- **彻底修复 Codex 在并行 `view_image` 间插入 `<image_resize_notice>` 触发 `invalid params, tool call result does not follow tool call (2013)`**：
+  - 根因：当 Codex Desktop 对单轮并行多张 `view_image` 的图片执行缩放时，会在每条 `function_call_output` 后立刻插入一条 `developer`（映射为 `system`）的 `<image_resize_notice>` 消息，把 3 次并发工具调用拆成 `assistant -> tool#1 -> system -> tool#2 -> system -> tool#3 -> system`，触发 MiniMax-M4 严格相邻校验报 2013 错误。
+  - 修复：`trae_proxy.py` 新增 `_normalize_tool_call_adjacency()` 并在 `responses_to_chat()` 与 `_solo_messages()` 中统一调用；在单个 `assistant(tool_calls)` 回合内自动将穿插在并行 `tool` 回执之间的非 `tool` 通知消息（如 `<image_resize_notice>`）延后至该回合全部匹配 `tool_call_id` 输出完毕后再顺次发出，确保 `assistant(tool_calls) -> tool* -> user(images) -> system(notices)` 严格合规。
+
+### 验证
+
+- 对真实 614 条事件的停滞会话执行全量顺序审计：`Violations found: 0`（修复前为 2 处 2013 违规）。
+- `test_v5_client`（17/17 OK，新增 `test_interleaved_developer_notice_between_parallel_tool_outputs_reordered`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.7] - 2026-12-15
 
 ### 新增 / 修复

@@ -488,6 +488,39 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
                 slugs = [m["slug"] for m in json.loads(fh.read())["models"]]
             self.assertIn("New-Model", slugs)
 
+    def test_interleaved_developer_notice_between_parallel_tool_outputs_reordered(self):
+        """Developer/system notices (e.g. Codex <image_resize_notice>) between parallel tool outputs
+        must be deferred after all matching tool results so MiniMax-M4 never throws 2013."""
+        png = (
+            "data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        )
+        resp_payload = {
+            "model": "MiniMax-M4",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check 3 frames"}]},
+                {"type": "function_call", "call_id": "c1", "name": "view_image", "arguments": '{"path":"1.png"}'},
+                {"type": "function_call", "call_id": "c2", "name": "view_image", "arguments": '{"path":"2.png"}'},
+                {"type": "function_call", "call_id": "c3", "name": "view_image", "arguments": '{"path":"3.png"}'},
+                {"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_image", "image_url": png}]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<image_resize_notice>1</image_resize_notice>"}]},
+                {"type": "function_call_output", "call_id": "c2", "output": [{"type": "input_image", "image_url": png}]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<image_resize_notice>2</image_resize_notice>"}]},
+                {"type": "function_call_output", "call_id": "c3", "output": [{"type": "input_image", "image_url": png}]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<image_resize_notice>3</image_resize_notice>"}]},
+            ],
+        }
+        chat = P.responses_to_chat(resp_payload)
+        solo = P._solo_messages(chat)
+        roles = [m["role"] for m in solo]
+        # Assistant must be followed immediately by all 3 contiguous tool results!
+        self.assertEqual(roles[:5], ["user", "assistant", "tool", "tool", "tool"])
+        self.assertEqual([m["tool_call_id"] for m in solo[2:5]], ["c1", "c2", "c3"])
+        # All 3 images batched in the user message after the tool run, followed by the 3 system notices
+        self.assertEqual(roles[5], "user")
+        self.assertEqual(len([p for p in solo[5]["content"] if p.get("type") == "image_url"]), 3)
+        self.assertEqual(roles[6:], ["system", "system", "system"])
+
 
 if __name__ == "__main__":
     unittest.main()
