@@ -1,3 +1,19 @@
+## [1.13.13] - 2026-12-15
+
+### 核心突破与修复
+
+- **接入官方 Trae CN Desktop 3.4.36 原生 Agent 引擎 `POST /api/agent/v3/create_agent_task`，彻底根治 `v5/generate` 集群 502 期间账单「项目名称空白 / 模型 `—`」问题**：
+  - 根因定位：抓包实测发现 Trae CN 上游 `/api/agent/v5/*` 集群在 502 Bad Gateway（TLB）期间不可用，而官方 Trae CN Desktop 3.4.36 客户端实际走的是 `https://api5-normal.mchost.guru/api/agent/v3/create_agent_task`；此前 `v5/generate` 遇 502 后直接回退到无状态 `v3/llm_utils_chat`，导致 Trae CN 消耗明细中项目名空白、模型显示 `—`。
+  - 协议落地：在 `trae_v5_client.py` 新增完整 `v3/create_agent_task` 引擎（`build_v3_agent_headers`、`build_v3_agent_request`、`open_v3_agent_chat`、`V3AgentStreamResponse`、`iter_v3_agent_deltas`）：
+    - 完整对齐官方 3.4.36 协议：`enable_decouple_model_extra_config: true`、`agent_version: "v3"`、`plugin_channel: "stable_cn"`、`user_input.messages` 与 `render_context.variables` JSON 载荷、默认 `ver_code: "20261124"`；
+    - 原生支持 Codex MCP 工具调用（`available_tool_list` + `mcp_tool_name` + `mcp_tool_list`，`tool_call` 事件按 `toolcall_id` 去重替换参数，双向映射还原工具名）、原生 `history_id_list` 多轮续聊、思考链 + 正文流式解析、排队提醒、reasoning-only 优雅收尾与 HTTP 400 `agent_type` 双向自愈缓存。
+  - 三级智能路由与 5xx 熔断冷却：`_open_solo_upstream()` 升级为 **`v5/generate`（遇 5xx 自动 120s 冷却避免重复撞墙）→ `v3/create_agent_task`（官方 Agent 协议，保真账单项目名与模型名 + MCP 工具调用）→ `v3/llm_utils_chat`（仅活跃轮内联图片或前两级均失败且非 `TRAE_V5_STRICT=1` 时兜底）**。
+
+### 验证
+
+- 全量 5 套回归测试 100% 通过：`test_v5_client`（27/27 OK，新增 4 项 `v3/create_agent_task` 协议/工具/冷却/自愈单测）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+- 实网端到端验证：通过本机网关 `127.0.0.1:8791/v1/responses` 完成纯文本与 2 轮 MCP 工具调用闭环实测。
+
 ## [1.13.12] - 2026-12-15
 
 ### 修复

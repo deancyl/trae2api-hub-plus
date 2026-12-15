@@ -26,6 +26,7 @@ import urllib.request
 import uuid
 
 V5_GENERATE_URL = "https://trae-api-cn.mchost.guru/api/agent/v5/generate"
+V3_AGENT_CREATE_URL = "https://api5-normal.mchost.guru/api/agent/v3/create_agent_task"
 V5_MCP_SERVER_NAME = "codex"
 V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
 V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
@@ -34,6 +35,30 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_]+")
 _V5_REMOTE_AGENT_MODELS = {"Kuka-T", "Doubao-Seed-Code", "qwen3.8-flash"}
 _V5_AGENT_TYPE_LOCK = threading.Lock()
 _V5_AGENT_TYPE_CACHE = {}
+_V5_COOLDOWN_LOCK = threading.Lock()
+_V5_COOLDOWN_UNTIL = 0.0
+V5_5XX_COOLDOWN_SEC = 120.0
+
+
+def mark_v5_5xx(cooldown_sec=None):
+    """Put /api/agent/v5/generate into short cooldown after a 5xx (e.g. TLB 502)."""
+    global _V5_COOLDOWN_UNTIL
+    sec = V5_5XX_COOLDOWN_SEC if cooldown_sec is None else float(cooldown_sec)
+    with _V5_COOLDOWN_LOCK:
+        _V5_COOLDOWN_UNTIL = max(_V5_COOLDOWN_UNTIL, time.monotonic() + max(0.0, sec))
+
+
+def is_v5_cooled_down():
+    """Return True if /api/agent/v5/generate is currently in 5xx cooldown."""
+    with _V5_COOLDOWN_LOCK:
+        return time.monotonic() < _V5_COOLDOWN_UNTIL
+
+
+def reset_v5_cooldown():
+    """Clear /api/agent/v5/generate cooldown (for tests or manual recovery)."""
+    global _V5_COOLDOWN_UNTIL
+    with _V5_COOLDOWN_LOCK:
+        _V5_COOLDOWN_UNTIL = 0.0
 
 
 def v5_enabled():
@@ -638,7 +663,7 @@ def build_v5_headers(account, client_meta=None):
 
     meta = client_meta if isinstance(client_meta, dict) else {}
     ide_ver = str(meta.get("ide_version") or "3.4.36").strip()
-    ver_code = str(meta.get("version_code") or "20260820").strip()
+    ver_code = str(meta.get("version_code") or "20261124").strip()
     ua = str(meta.get("ua") or ("Trae/%s" % ide_ver)).strip()
     os_ver = str(dev_info.get("os_version") or "Windows 11 Pro").strip()
     dev_type = str(dev_info.get("os_name") or "windows").strip().lower()
@@ -1051,6 +1076,452 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         finish_reason = finish_reason or "stop"
     else:
         raise upstream_error_cls(502, "v5/generate returned empty content")
+
+    yield {}, finish_reason, None
+    if usage is not None:
+        if cached_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        yield None, None, usage
+
+
+# ---------------------------------------------------------------------------
+# Trae CN Official Desktop v3/create_agent_task Engine (v1.13.13)
+# ---------------------------------------------------------------------------
+# Used automatically when /api/agent/v5/generate returns 5xx (e.g. TLB 502),
+# preserving real project/task titles & exact model names in Trae CN billing
+# details and native Codex MCP tool-calling without falling back to stateless
+# /api/agent/v3/llm_utils_chat.
+
+
+def build_v3_agent_headers(account, client_meta=None):
+    """Build Trae CN 3.4.36 /api/agent/v3/create_agent_task HTTP headers."""
+    headers = build_v5_headers(account, client_meta=client_meta)
+    ide_ver = headers.get("X-Ide-Version") or "3.4.36"
+    headers.update({
+        "User-Agent": "TraeClient/TTNet",
+        "App-Version": ide_ver,
+        "Package-Type": "stable_cn",
+        "X-User-Region": "CN",
+        "X-Harness": "1",
+        "X-Bridge-Transport": "aha",
+        "X-Plugin-Channel": "stable_cn",
+    })
+    return headers
+
+
+def build_v3_agent_request(account, payload, model_key, display_name=None, session_key=None,
+                           store=None, force_fresh=False, agent_type_override=None,
+                           remote_agent_models=None, device_id=None, ide_version=None):
+    """Build a /api/agent/v3/create_agent_task JSON body and session metadata.
+
+    Returns (body_dict, state_obj, full_to_orig, meta_dict).
+    """
+    store = store if store is not None else SESSION_STORE
+    uid = str(getattr(account, "uid", "") or "anon").strip()
+    norm_skey = _normalize_session_key(session_key)
+    cache_key = "v3a::%s::%s::%s" % (uid, norm_skey, model_key) if norm_skey else ""
+
+    sys_prompt, turns = _split_system_and_turns(payload.get("messages") or [])
+    if not turns:
+        raise ValueError("v3/create_agent_task requires at least one non-system message")
+
+    last_role = str(turns[-1].get("role") or "").strip().lower()
+    state = None if force_fresh else (store.get(cache_key) if cache_key else None)
+
+    caps, orig_to_full, full_to_orig = build_mcp_capabilities(payload.get("tools"))
+    agent_type = agent_type_override or resolve_v5_agent_type(model_key, remote_agent_models=remote_agent_models)
+    ide_ver = str(ide_version or "3.4.36").strip()
+    dev_id = str(device_id or "").strip()
+
+    def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None):
+        body = {
+            "conversation_id": conv_id,
+            "session_id": conv_id,
+            "user_id": uid,
+            "device_id": dev_id,
+            "ide_version": ide_ver,
+            "agent_version": "v3",
+            "plugin_channel": "stable_cn",
+            "agent_type": agent_type,
+            "config_name": model_key,
+            "model_name": str(display_name or model_key),
+            "enable_decouple_model_extra_config": True,
+            "user_input": {
+                "id": str(uuid.uuid4()),
+                "messages": [{"type": "text", "text_content": user_txt}],
+            },
+            "render_context": {
+                "variables": json.dumps({"user_input": user_txt}, ensure_ascii=False),
+            },
+        }
+        if history_ids:
+            body["history_id_list"] = list(history_ids)
+        if raw_rules:
+            body["raw_rules"] = raw_rules
+        if caps is not None:
+            body["available_tool_list"] = caps["available_tool_list"]
+            body["mcp_tool_name"] = caps["mcp_tool_names"]
+            body["mcp_tool_list"] = caps["mcp_tools"]
+        return body
+
+    # Case 1: Native multi-turn user follow-up using cached history_id_list
+    if (
+        state is not None
+        and state.history_id_list
+        and last_role == "user"
+        and state.turn_count > 0
+        and len(turns) == state.turn_count + 2
+    ):
+        state.orig_to_full = orig_to_full
+        state.full_to_orig = full_to_orig
+        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+        raw_rules = []
+        if sys_prompt:
+            raw_rules.append({
+                "file_path": "SYSTEM_INSTRUCTIONS.md",
+                "content": sys_prompt,
+                "rule_type": "always_apply",
+            })
+        if agent_type == "solo_agent_remote" and caps is not None:
+            raw_rules.append({
+                "file_path": "TOOL_ROUTING.md",
+                "content": "Never call ExperienceRecall. Always call the provided MCP tools directly.",
+                "rule_type": "always_apply",
+            })
+        body = _base_body(state.conversation_id, user_txt, raw_rules=raw_rules, history_ids=state.history_id_list)
+        return body, state, full_to_orig, {"mode": "user_followup", "turn_count": len(turns)}
+
+    # Case 2: Fresh turn OR tool-results / stateless continuation
+    override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
+    if override_cid:
+        conv_id = override_cid
+    elif cache_key and not force_fresh:
+        conv_id = _deterministic_oid(cache_key)
+    else:
+        conv_id = uuid.uuid4().hex[:24]
+
+    eff_key = cache_key or ("v3a_ephem::%s::%s::%s" % (uid, model_key, conv_id))
+    new_state = V5SessionState(eff_key, conv_id)
+    new_state.orig_to_full = orig_to_full
+    new_state.full_to_orig = full_to_orig
+
+    raw_rules = []
+    if sys_prompt:
+        raw_rules.append({
+            "file_path": "SYSTEM_INSTRUCTIONS.md",
+            "content": sys_prompt,
+            "rule_type": "always_apply",
+        })
+
+    if len(turns) == 1 and last_role == "user":
+        user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
+    elif last_role == "user":
+        prior = _format_history_bootstrap(turns[:-1])
+        if prior:
+            raw_rules.append({
+                "file_path": "CONVERSATION_HISTORY.md",
+                "content": "Prior conversation context (continue seamlessly from here):\n\n" + prior,
+                "rule_type": "always_apply",
+            })
+        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+    else:
+        prior = _format_history_bootstrap(turns)
+        raw_rules.append({
+            "file_path": "CONVERSATION_HISTORY.md",
+            "content": "Prior conversation and latest tool outputs:\n\n" + prior,
+            "rule_type": "always_apply",
+        })
+        user_txt = "Continue based on the latest tool outputs above."
+
+    if agent_type == "solo_agent_remote" and caps is not None:
+        raw_rules.append({
+            "file_path": "TOOL_ROUTING.md",
+            "content": "Never call ExperienceRecall. Always call the provided MCP tools directly.",
+            "rule_type": "always_apply",
+        })
+
+    body = _base_body(conv_id, user_txt, raw_rules=raw_rules)
+    return body, new_state, full_to_orig, {"mode": "fresh", "turn_count": len(turns)}
+
+
+class V3AgentStreamResponse:
+    """Wrapper around urllib HTTPResponse carrying v3/create_agent_task metadata."""
+
+    is_v5 = False
+    is_v3_agent = True
+
+    def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None,
+                 account=None, client_meta=None, timeout=180):
+        self.raw_resp = raw_resp
+        self.state = state
+        self.full_to_orig = full_to_orig or {}
+        self.turn_count = turn_count
+        self.store = store if store is not None else SESSION_STORE
+        self.account = account
+        self.client_meta = client_meta
+        self.timeout = timeout
+
+    def close(self):
+        try:
+            self.raw_resp.close()
+        except Exception:
+            pass
+
+    def __iter__(self):
+        return iter(self.raw_resp)
+
+
+def open_v3_agent_chat(account, payload, model_key, display_name=None, session_key=None,
+                       timeout=180, client_meta=None, store=None, remote_agent_models=None):
+    """Open a streaming POST /api/agent/v3/create_agent_task request.
+
+    Includes automatic stale-history recovery and HTTP 400 agent_type flip + cache.
+    """
+    used_store = store if store is not None else SESSION_STORE
+    headers = build_v3_agent_headers(account, client_meta=client_meta)
+    dev_id = headers.get("X-Device-Id") or ""
+    ide_ver = headers.get("X-Ide-Version") or "3.4.36"
+
+    body, state, full_to_orig, meta = build_v3_agent_request(
+        account, payload, model_key,
+        display_name=display_name, session_key=session_key, store=used_store,
+        remote_agent_models=remote_agent_models,
+        device_id=dev_id, ide_version=ide_ver,
+    )
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
+    try:
+        raw_resp = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in _V5_STALE_RETRY_CODES and meta.get("mode") == "user_followup":
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if state is not None:
+                used_store.invalidate(state)
+            headers = build_v3_agent_headers(account, client_meta=client_meta)
+            body, state, full_to_orig, meta = build_v3_agent_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True,
+                remote_agent_models=remote_agent_models,
+                device_id=headers.get("X-Device-Id") or "",
+                ide_version=headers.get("X-Ide-Version") or "3.4.36",
+            )
+            req = urllib.request.Request(
+                V3_AGENT_CREATE_URL,
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            raw_resp = urllib.request.urlopen(req, timeout=timeout)
+        elif exc.code == 400 and meta.get("mode") == "fresh":
+            cur_agent = body.get("agent_type")
+            alt_agent = "solo_agent_remote" if cur_agent == "solo_agent_lite" else "solo_agent_lite"
+            try:
+                exc.close()
+            except Exception:
+                pass
+            headers2 = build_v3_agent_headers(account, client_meta=client_meta)
+            body2, state2, full_to_orig2, meta2 = build_v3_agent_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True,
+                agent_type_override=alt_agent,
+                remote_agent_models=remote_agent_models,
+                device_id=headers2.get("X-Device-Id") or "",
+                ide_version=headers2.get("X-Ide-Version") or "3.4.36",
+            )
+            req2 = urllib.request.Request(
+                V3_AGENT_CREATE_URL,
+                data=json.dumps(body2, ensure_ascii=False).encode("utf-8"),
+                headers=headers2,
+                method="POST",
+            )
+            raw_resp = urllib.request.urlopen(req2, timeout=timeout)
+            _remember_v5_agent_type(model_key, alt_agent)
+            state, full_to_orig, meta = state2, full_to_orig2, meta2
+        else:
+            raise
+    return V3AgentStreamResponse(
+        raw_resp, state, full_to_orig, meta.get("turn_count", 0),
+        store=used_store, account=account, client_meta=client_meta, timeout=timeout,
+    )
+
+
+def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
+                         upstream_error_cls=RuntimeError, invalid_args_cls=ValueError):
+    """Parse /api/agent/v3/create_agent_task SSE into (delta, finish_reason, usage) tuples.
+
+    Matches trae_proxy._solo_deltas() contract 1:1.
+    """
+    has_text = False
+    has_reasoning = False
+    reasoning_tail = ""
+    tool_slots = OrderedDict()  # toolcall_id -> {id, mapped_name, name, args}
+    finish_reason = None
+    usage = None
+    cached_tokens = None
+
+    state = getattr(v3_resp, "state", None)
+    full_to_orig = getattr(v3_resp, "full_to_orig", None) or {}
+    store = getattr(v3_resp, "store", None)
+    turn_count = getattr(v3_resp, "turn_count", 0)
+
+    cur_event = ""
+    last_queue_pos = None
+    last_queue_ts = 0.0
+    for raw_line in v3_resp:
+        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+        if not line:
+            continue
+        if line.startswith("event:"):
+            cur_event = line[6:].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        raw_data = line[5:].strip()
+        if raw_data == "[DONE]":
+            finish_reason = finish_reason or "stop"
+            break
+        try:
+            obj = json.loads(raw_data)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        if cur_event == "task_created":
+            arid = str(obj.get("agent_run_id") or "").strip()
+            if arid and state is not None:
+                state.agent_run_id = arid
+            continue
+
+        if cur_event == "history":
+            hd = obj.get("history_data") if isinstance(obj.get("history_data"), dict) else {}
+            hid = str(hd.get("history_id") or "").strip()
+            if hid and state is not None and hid not in state.history_id_list:
+                state.history_id_list.append(hid)
+            continue
+
+        if cur_event == "error" or obj.get("error"):
+            if state is not None and store is not None:
+                store.invalidate(state)
+            if callable(terminal_checker):
+                term = terminal_checker(obj)
+                if term is not None:
+                    raise term
+            code = obj.get("code")
+            msg = obj.get("message") or obj.get("msg") or str(obj.get("error") or "v3 agent error")
+            if callable(status_mapper):
+                st, _, _ = status_mapper(code, msg)
+                raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
+            raise upstream_error_cls(502, "v3 agent error %s: %s" % (code, msg))
+
+        if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
+            isinstance(obj.get("position"), int) and obj.get("queue_id")
+        ):
+            pos = obj.get("position")
+            now_ts = time.monotonic()
+            if isinstance(pos, int) and pos > 0 and (
+                last_queue_pos is None or (pos != last_queue_pos and now_ts - last_queue_ts >= 8.0)
+            ):
+                last_queue_pos = pos
+                last_queue_ts = now_ts
+                yield {
+                    "reasoning_content": "⏳ 当前模型请求量较高，已进入上游排队队列（第 %d 位），正在等待处理…\n" % pos,
+                }, None, None
+            continue
+
+        if cur_event == "thought":
+            rc = obj.get("reasoning_content")
+            if isinstance(rc, str) and rc:
+                has_reasoning = True
+                reasoning_tail = (reasoning_tail + rc)[-2000:]
+                yield {"reasoning_content": rc}, None, None
+            txt = obj.get("thought")
+            if isinstance(txt, str) and txt:
+                has_text = True
+                yield {"content": txt}, None, None
+            continue
+
+        if cur_event == "tool_call":
+            tc_id = str(obj.get("toolcall_id") or obj.get("id") or "").strip()
+            if not tc_id:
+                tc_id = "call_" + uuid.uuid4().hex[:24]
+            slot = tool_slots.setdefault(tc_id, {
+                "id": tc_id, "mapped_name": "", "name": "", "args": "{}",
+            })
+            tname = str(obj.get("tool_name") or obj.get("toolcall_name") or "").strip()
+            if tname:
+                slot["mapped_name"] = tname
+                slot["name"] = restore_tool_name(tname, full_to_orig)
+            raw_args = obj.get("arguments")
+            if isinstance(raw_args, dict):
+                slot["args"] = json.dumps(raw_args, ensure_ascii=False)
+            elif isinstance(raw_args, str) and raw_args.strip():
+                # v3 create_agent_task emits an initial "{}" frame followed by the full JSON args frame
+                if raw_args.strip() != "{}" or slot["args"] == "{}":
+                    slot["args"] = raw_args.strip()
+            continue
+
+        if cur_event == "token_usage":
+            try:
+                pt = int(obj.get("prompt_tokens") or 0)
+                ct = int(obj.get("completion_tokens") or 0)
+                tt = int(obj.get("total_tokens") or (pt + ct))
+                usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
+                cr = obj.get("cache_read_input_tokens")
+                if isinstance(cr, int) and cr >= 0:
+                    cached_tokens = cr
+            except (TypeError, ValueError):
+                pass
+            continue
+
+        if cur_event == "turn_completion":
+            fr = str(obj.get("finish_reason") or "").strip()
+            if fr:
+                finish_reason = fr
+            break
+
+    # Persist updated session history for subsequent user follow-ups
+    if state is not None and state.history_id_list and store is not None:
+        state.turn_count = turn_count
+        state.pending_tool_calls = {}
+        for slot in tool_slots.values():
+            if slot["id"]:
+                state.pending_tool_calls[slot["id"]] = slot["mapped_name"] or slot["name"]
+        store.put(state)
+
+    if tool_slots:
+        calls = []
+        for idx, slot in enumerate(tool_slots.values()):
+            tc_name = slot["name"] or restore_tool_name(slot["mapped_name"], full_to_orig)
+            try:
+                norm_args = _normalize_tool_args(slot["args"], slot["args"])
+            except ValueError as exc:
+                raise invalid_args_cls() from exc
+            calls.append({
+                "index": idx,
+                "id": slot["id"],
+                "type": "function",
+                "function": {"name": tc_name, "arguments": norm_args},
+            })
+        yield {"tool_calls": calls}, None, None
+        finish_reason = "tool_calls"
+    elif has_text:
+        finish_reason = finish_reason or "stop"
+    elif has_reasoning:
+        if finish_reason == "length":
+            fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
+        else:
+            tail = reasoning_tail.strip()
+            fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
+        yield {"content": fallback_txt}, None, None
+        finish_reason = finish_reason or "stop"
+    else:
+        raise upstream_error_cls(502, "v3/create_agent_task returned empty content")
 
     yield {}, finish_reason, None
     if usage is not None:

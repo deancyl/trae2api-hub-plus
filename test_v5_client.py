@@ -364,17 +364,21 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             )
 
         fake_v3 = object()
-        # 502 on Kuka-T v5 -> falls back to v3/llm_utils_chat
+        # 502 on Kuka-T v5 + v3-agent -> falls back to v3/llm_utils_chat
+        V5.reset_v5_cooldown()
         with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_502), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=_raise_502), \
              mock.patch.object(P, "_open_solo_chat_fallback", return_value=fake_v3) as fb:
             res = P._open_solo_upstream(acc, {"model": "Kuka-T", "messages": [{"role": "user", "content": "hi"}]}, "Kuka-T")
             self.assertIs(res, fake_v3)
             self.assertEqual(fb.call_count, 1)
 
         # Non-5xx (429) on Kuka-T v5 -> raises UpstreamStatus with status preserved and HTML stripped
+        V5.reset_v5_cooldown()
         with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_429):
             with self.assertRaises(P.UpstreamStatus) as ctx:
                 P._open_solo_upstream(acc, {"model": "Kuka-T", "messages": [{"role": "user", "content": "hi"}]}, "Kuka-T")
+        V5.reset_v5_cooldown()
         code, detail = P.trae_exc_code_detail(ctx.exception)
         self.assertEqual(code, 429)
         self.assertNotIn("<html>", detail.lower())
@@ -650,12 +654,15 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             )
 
         payload = {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}
+        V5.reset_v5_cooldown()
         with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "1"}), \
              mock.patch.object(V5, "open_v5_chat", side_effect=fake_v5_502), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=fake_v5_502), \
              mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to v3")):
             with self.assertRaises(P.UpstreamStatus) as ctx:
                 P._open_solo_upstream(self.acc, payload, "minimax-m4")
         self.assertEqual(ctx.exception.status, 502)
+        V5.reset_v5_cooldown()
 
     def test_large_codex_payload_limit_above_50mb_and_dynamic_bound(self):
         """Default MAX_PAYLOAD_BYTES must accommodate >50MB Codex multi-screenshot threads (e.g. 56MB),
@@ -672,6 +679,142 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             with self.assertRaises(P.BodyTooLarge) as ctx:
                 h._read_payload()
         self.assertEqual(ctx.exception.length, len(body))
+
+    def test_build_v3_agent_request_schema_and_mcp_tools(self):
+        """build_v3_agent_request produces exact Trae CN 3.4.36 create_agent_task payload."""
+        payload = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "system", "content": "You are Codex."},
+                {"role": "user", "content": "Call get_magic"},
+            ],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_magic",
+                    "description": "Get magic number",
+                    "parameters": {"type": "object", "properties": {"key": {"type": "string"}}},
+                },
+            }],
+        }
+        body, state, full_to_orig, meta = V5.build_v3_agent_request(
+            self.acc, payload, "minimax-m4", display_name="MiniMax-M4",
+            session_key="codex-thread-1", store=self.store,
+        )
+        self.assertEqual(meta["mode"], "fresh")
+        self.assertTrue(body["enable_decouple_model_extra_config"])
+        self.assertEqual(body["agent_version"], "v3")
+        self.assertEqual(body["plugin_channel"], "stable_cn")
+        self.assertEqual(body["agent_type"], "solo_agent_lite")
+        self.assertEqual(body["config_name"], "minimax-m4")
+        self.assertEqual(body["model_name"], "MiniMax-M4")
+        self.assertEqual(body["user_input"]["messages"][0]["type"], "text")
+        self.assertEqual(body["user_input"]["messages"][0]["text_content"], "Call get_magic")
+        rc_vars = json.loads(body["render_context"]["variables"])
+        self.assertEqual(rc_vars["user_input"], "Call get_magic")
+        self.assertEqual(body["available_tool_list"], ["mcp_codex_get_magic"])
+        self.assertEqual(body["mcp_tool_name"], {"codex": ["get_magic"]})
+        self.assertEqual(len(body["mcp_tool_list"]), 1)
+        self.assertEqual(full_to_orig["mcp_codex_get_magic"], "get_magic")
+        self.assertTrue(any(r["file_path"] == "SYSTEM_INSTRUCTIONS.md" for r in body["raw_rules"]))
+
+    def test_iter_v3_agent_deltas_thought_toolcall_and_history(self):
+        """iter_v3_agent_deltas parses thought, deduplicates/replaces tool_call args, and persists history_id."""
+        st = V5.V5SessionState("v3a::u1::s1::m", "conv12345678901234567890")
+        raw = FakeStream([
+            "event:task_created\n",
+            'data:{"task_id":"t1","agent_run_id":"run1"}\n',
+            "event:history\n",
+            'data:{"history_data":{"history_id":"hid_1"}}\n',
+            "event:thought\n",
+            'data:{"reasoning_content":"Thinking...","thought":""}\n',
+            "event:thought\n",
+            'data:{"reasoning_content":"","thought":"Calling tool."}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_1","tool_name":"mcp_codex_get_magic","arguments":"{}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_1","tool_name":"mcp_codex_get_magic","arguments":"{\\"key\\":\\"alpha\\"}"}\n',
+            "event:token_usage\n",
+            'data:{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cache_read_input_tokens":50}\n',
+            "event:history\n",
+            'data:{"history_data":{"history_id":"hid_2"}}\n',
+            "event:turn_completion\n",
+            'data:{"task_completion":false}\n',
+        ])
+        resp = V5.V3AgentStreamResponse(raw, st, {"mcp_codex_get_magic": "get_magic"}, turn_count=1, store=self.store)
+        out = list(P._solo_deltas(resp))
+        reasonings = [d.get("reasoning_content") for d, _, _ in out if isinstance(d, dict) and d.get("reasoning_content")]
+        contents = [d.get("content") for d, _, _ in out if isinstance(d, dict) and d.get("content")]
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        usages = [u for _, _, u in out if u]
+        self.assertEqual(reasonings, ["Thinking..."])
+        self.assertEqual(contents, ["Calling tool."])
+        self.assertEqual(len(tcs), 1)
+        self.assertEqual(tcs[0][0]["id"], "call_1")
+        self.assertEqual(tcs[0][0]["function"]["name"], "get_magic")
+        self.assertEqual(json.loads(tcs[0][0]["function"]["arguments"]), {"key": "alpha"})
+        self.assertEqual(usages[-1]["prompt_tokens_details"]["cached_tokens"], 50)
+        self.assertEqual(st.history_id_list, ["hid_1", "hid_2"])
+
+    def test_v5_502_triggers_cooldown_and_routes_to_v3_create_agent_task(self):
+        """When v5/generate returns 502 TLB, _open_solo_upstream cools down v5 and routes to v3/create_agent_task
+        without touching stateless v3/llm_utils_chat."""
+        import io
+        import urllib.error
+
+        V5.reset_v5_cooldown()
+        v5_calls = []
+        v3a_calls = []
+
+        def fake_v5_502(*args, **kwargs):
+            v5_calls.append(1)
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 502, "Bad Gateway", {},
+                io.BytesIO(b"<html>502 Bad Gateway TLB</html>"),
+            )
+
+        def fake_v3a(*args, **kwargs):
+            v3a_calls.append(1)
+            return V5.V3AgentStreamResponse(FakeStream([]), None, {}, 1, store=self.store)
+
+        payload = {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+             mock.patch.object(V5, "open_v5_chat", side_effect=fake_v5_502), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=fake_v3a), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to stateless v3")):
+            r1 = P._open_solo_upstream(self.acc, payload, "minimax-m4")
+            r2 = P._open_solo_upstream(self.acc, payload, "minimax-m4")
+        self.assertTrue(getattr(r1, "is_v3_agent", False))
+        self.assertTrue(getattr(r2, "is_v3_agent", False))
+        self.assertEqual(len(v5_calls), 1, "second call during cooldown should skip dead v5/generate")
+        self.assertEqual(len(v3a_calls), 2)
+        V5.reset_v5_cooldown()
+
+    def test_v3_agent_400_self_heals_agent_type_cache(self):
+        """open_v3_agent_chat auto-flips agent_type on HTTP 400 and caches the winner."""
+        import io
+        import urllib.error
+
+        V5.clear_agent_type_cache()
+        seen = []
+
+        def fake_urlopen(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            seen.append(body["agent_type"])
+            if body["agent_type"] == "solo_agent_lite":
+                raise urllib.error.HTTPError(
+                    V5.V3_AGENT_CREATE_URL, 400, "Bad Request", {},
+                    io.BytesIO(b'{"code":4001,"message":"invalid"}'),
+                )
+            return FakeStream(["event:thought\n", 'data:{"thought":"ok"}\n', "event:turn_completion\n", 'data:{"task_completion":true}\n'])
+
+        payload = {"model": "Future-V3-Model", "messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            r = V5.open_v3_agent_chat(self.acc, payload, "future-v3-model", store=self.store)
+            r.close()
+        self.assertEqual(seen, ["solo_agent_lite", "solo_agent_remote"])
+        self.assertEqual(V5.resolve_v5_agent_type("future-v3-model"), "solo_agent_remote")
+        V5.clear_agent_type_cache()
 
 
 if __name__ == "__main__":

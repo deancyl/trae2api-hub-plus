@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.12"
+VERSION = "1.13.13"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6662,7 +6662,7 @@ def _detect_trae_cn_client_meta():
     if not ide_ver:
         ide_ver = "3.4.36"
     if not ver_code:
-        ver_code = "20260820"
+        ver_code = "20261124"
     if not ua:
         ua = "Trae CN/%s" % ide_ver
     meta = {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
@@ -6812,15 +6812,62 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         uid = str(getattr(account, "uid", "") or "").strip()
         _solo_http_throttle(uid or "anon")
         display_name = str(payload.get("model") or model_key).strip()
+        client_meta = _detect_trae_cn_client_meta()
+
+        # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown)
+        if not trae_v5_client.is_v5_cooled_down():
+            try:
+                return trae_v5_client.open_v5_chat(
+                    account,
+                    payload,
+                    model_key,
+                    display_name=display_name,
+                    session_key=session_key,
+                    timeout=timeout,
+                    client_meta=client_meta,
+                    remote_agent_models=SOLO_AGENT_ONLY,
+                )
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                terminal = None
+                try:
+                    raw = exc.read(64 * 1024 + 1)
+                    detail = raw[:600].decode("utf-8", "replace")
+                    if len(raw) <= 64 * 1024:
+                        terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                if terminal is not None:
+                    raise terminal from exc
+                if model_key in SOLO_AGENT_ONLY and int(exc.code) < 500:
+                    raise UpstreamStatus(
+                        int(exc.code),
+                        "v5 %s HTTP %s: %s" % (model_key, exc.code, _summarize_http_detail(detail)),
+                    ) from exc
+                if int(exc.code) >= 500:
+                    trae_v5_client.mark_v5_5xx()
+                log("solo: v5/generate HTTP %s on '%s' (%s) -> trying v3/create_agent_task"
+                    % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
+            except Exception as exc:
+                log("solo: v5/generate error on '%s' (%s) -> trying v3/create_agent_task"
+                    % (model_key, str(exc)[:160]), level="WARN", tag="chat")
+
+        # 2. Secondary (official Trae CN Desktop 3.4.36 agent endpoint): /api/agent/v3/create_agent_task
+        #    Preserves real task/project titles & exact model names in billing details + MCP tools.
         try:
-            return trae_v5_client.open_v5_chat(
+            return trae_v5_client.open_v3_agent_chat(
                 account,
                 payload,
                 model_key,
                 display_name=display_name,
                 session_key=session_key,
                 timeout=timeout,
-                client_meta=_detect_trae_cn_client_meta(),
+                client_meta=client_meta,
                 remote_agent_models=SOLO_AGENT_ONLY,
             )
         except urllib.error.HTTPError as exc:
@@ -6843,14 +6890,14 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
             if (model_key in SOLO_AGENT_ONLY and int(exc.code) < 500) or trae_v5_client.v5_strict():
                 raise UpstreamStatus(
                     int(exc.code),
-                    "v5 %s HTTP %s: %s" % (model_key, exc.code, _summarize_http_detail(detail)),
+                    "v3-agent %s HTTP %s: %s" % (model_key, exc.code, _summarize_http_detail(detail)),
                 ) from exc
-            log("solo: v5/generate HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
+            log("solo: v3/create_agent_task HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
         except Exception as exc:
             if trae_v5_client.v5_strict():
-                raise UpstreamStatus(502, "v5 %s error: %s" % (model_key, str(exc)[:200])) from exc
-            log("solo: v5/generate error on '%s' (%s) -> fallback to v3/llm_utils_chat"
+                raise UpstreamStatus(502, "v3-agent %s error: %s" % (model_key, str(exc)[:200])) from exc
+            log("solo: v3/create_agent_task error on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
     elif has_active_img:
         log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
@@ -6889,6 +6936,16 @@ def _solo_deltas(resp):
     if getattr(resp, "is_v5", False):
         import trae_v5_client
         yield from trae_v5_client.iter_v5_deltas(
+            resp,
+            terminal_checker=_terminal_provider_from_payload,
+            status_mapper=trae_error_status,
+            upstream_error_cls=UpstreamStatus,
+            invalid_args_cls=InvalidToolArguments,
+        )
+        return
+    if getattr(resp, "is_v3_agent", False):
+        import trae_v5_client
+        yield from trae_v5_client.iter_v3_agent_deltas(
             resp,
             terminal_checker=_terminal_provider_from_payload,
             status_mapper=trae_error_status,
