@@ -1,3 +1,17 @@
+## [1.13.10] - 2026-12-15
+
+### 修复
+
+- **修复长思考耗尽输出上限导致 `502 solo returned empty content` 与 Codex 目标停滞**：
+  - 根因：在 `MiniMax-M4` 等推理模型长思考回合（如连续思考 6 分钟 `362s`）中，模型持续输出 `reasoning_content` 后因触及单轮输出上限（`finish_reason="length"`）或仅输出思考块未吐 `response` 正文；旧版 `_solo_deltas()` 与 `iter_v5_deltas()` 未区分「真实思考后无正文」与「上游纯空流」，直接抛 `UpstreamStatus(502, "solo returned empty content")`，又因流内已吐出思考内容无法重开，导致整轮报错并卡死 Codex 目标。
+  - 修复：`trae_proxy.py` 的 `_solo_deltas()` 与 `trae_v5_client.py` 的 `iter_v5_deltas()` 新增 `has_reasoning` 与 `reasoning_tail` 跟踪（不计入合成排队提示）；当流内已有真实推理内容但无 `response`/`tool_calls` 时，优雅输出兜底正文（`finish_reason="length"` 时明确提示思考已达单轮上限可发送“继续”，否则回落推理尾段）并正常完成流；真正的纯空流仍保持 `502` 以触发网关自动重开重试。
+- **支持 Codex 多智能体 `agent_message` 输入项**：
+  - `trae_proxy.py` 的 `responses_to_chat()` 新增 `itype == "agent_message"` 分支，保留 `author`/`recipient`/`content` 上下文，消除多智能体会话中的大量 `unhandled input item type='agent_message'` 告警。
+
+### 验证
+
+- `test_v5_client`（19/19 OK，新增 `test_solo_deltas_reasoning_only_completes_gracefully_instead_of_502` 与 `test_responses_to_chat_handles_agent_message`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.9] - 2026-12-15
 
 ### 修复

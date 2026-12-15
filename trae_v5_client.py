@@ -739,6 +739,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     Matches trae_proxy._solo_deltas() contract 1:1.
     """
     has_text = False
+    has_reasoning = False
+    reasoning_tail = ""
     tool_slots = {}  # index -> {id, mapped_name, name, args, last_chunk}
     finish_reason = None
     usage = None
@@ -817,6 +819,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         if cur_event == "reasoning_delta":
             chunk = obj.get("delta")
             if isinstance(chunk, str) and chunk:
+                has_reasoning = True
+                reasoning_tail = (reasoning_tail + chunk)[-2000:]
                 yield {"reasoning_content": chunk}, None, None
             continue
 
@@ -934,6 +938,14 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif has_text:
+        finish_reason = finish_reason or "stop"
+    elif has_reasoning:
+        if finish_reason == "length":
+            fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
+        else:
+            tail = reasoning_tail.strip()
+            fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
+        yield {"content": fallback_txt}, None, None
         finish_reason = finish_reason or "stop"
     else:
         raise upstream_error_cls(502, "v5/generate returned empty content")

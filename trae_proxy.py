@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.9"
+VERSION = "1.13.10"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6887,6 +6887,8 @@ def _solo_deltas(resp):
         )
         return
     has_text = False
+    has_reasoning = False
+    reasoning_tail = ""
     tool_slots = {}
     finish_reason = None
     usage = None
@@ -6934,7 +6936,10 @@ def _solo_deltas(resp):
             raise UpstreamStatus(status, "solo error %s: %s" % (code, message))
         delta = {}
         if event.get("reasoning_content"):
-            delta["reasoning_content"] = str(event["reasoning_content"])
+            rtxt = str(event["reasoning_content"])
+            delta["reasoning_content"] = rtxt
+            has_reasoning = True
+            reasoning_tail = (reasoning_tail + rtxt)[-2000:]
         if event.get("response"):
             delta["content"] = str(event["response"])
             has_text = True
@@ -6983,7 +6988,15 @@ def _solo_deltas(resp):
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif not has_text:
-        raise UpstreamStatus(502, "solo returned empty content")
+        if has_reasoning:
+            if finish_reason == "length":
+                fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
+            else:
+                tail = reasoning_tail.strip()
+                fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
+            yield {"content": fallback_txt}, None, None
+        else:
+            raise UpstreamStatus(502, "solo returned empty content")
     # Wire order matches the buffered replay and OpenAI: the finish chunk comes
     # first, then the standalone usage chunk (choices=[]) as the last data frame.
     yield {}, finish_reason, None
@@ -9563,6 +9576,23 @@ def responses_to_chat(payload):
                     "tool_call_id": item.get("call_id") or "",
                     "content": content,
                 })
+            elif itype == "agent_message":
+                body = _flatten_content(item.get("content"))
+                if body:
+                    author = str(item.get("author") or "").strip()
+                    recipient = str(item.get("recipient") or "").strip()
+                    prefix = ""
+                    if author or recipient:
+                        prefix = "[agent_message%s%s]\n" % (
+                            (" from " + author) if author else "",
+                            (" to " + recipient) if recipient else "",
+                        )
+                    role = "assistant" if author.lower() == "assistant" else "user"
+                    if isinstance(body, list):
+                        content_out = ([{"type": "text", "text": prefix.strip()}] + body) if prefix else body
+                    else:
+                        content_out = prefix + str(body)
+                    messages.append({"role": role, "content": content_out})
             else:
                 # 未知 item 不静默丢弃：丢工具调用会让上游记录不一致
                 log("responses: WARNING unhandled input item type=%r keys=%s"

@@ -521,6 +521,44 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(len([p for p in solo[5]["content"] if p.get("type") == "image_url"]), 3)
         self.assertEqual(roles[6:], ["system", "system", "system"])
 
+    def test_solo_deltas_reasoning_only_completes_gracefully_instead_of_502(self):
+        """A stream with real reasoning_content but empty final text (e.g. finish_reason=length)
+        completes gracefully instead of crashing with 502 solo returned empty content."""
+        # 1. Reasoning-only stream with finish_reason="length" -> graceful fallback content, no 502
+        stream = FakeStream([
+            'data:{"reasoning_content":"Step 1: analyzing storyboard..."}\n',
+            'data:{"reasoning_content":" Step 2: checking transitions."}\n',
+            'data:{"finish_reason":"length"}\n',
+            "data:[DONE]\n",
+        ])
+        out = list(P._solo_deltas(stream))
+        contents = [d.get("content", "") for d, _, _ in out if isinstance(d, dict) and d.get("content")]
+        reasons = [fr for _, fr, _ in out if fr]
+        self.assertTrue(contents, "expected graceful fallback content when reasoning_content was emitted")
+        self.assertEqual(reasons[-1], "length")
+
+        # 2. Truly empty stream (only queue notice, no real reasoning/text/tools) -> still raises 502
+        empty_stream = FakeStream([
+            "event:request_wait_in_queue\n",
+            'data:{"position":12,"queue_id":"q1"}\n',
+            'data:{"finish_reason":"stop"}\n',
+            "data:[DONE]\n",
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            list(P._solo_deltas(empty_stream))
+        self.assertEqual(ctx.exception.status, 502)
+
+    def test_responses_to_chat_handles_agent_message(self):
+        """Codex multi-agent input items of type 'agent_message' are preserved cleanly."""
+        chat = P.responses_to_chat({
+            "model": "MiniMax-M4",
+            "input": [
+                {"type": "agent_message", "id": "am1", "author": "worker-1", "recipient": "main", "content": "frame check ok"},
+            ],
+        })
+        self.assertEqual(len(chat["messages"]), 1)
+        self.assertIn("frame check ok", str(chat["messages"][0]["content"]))
+
 
 if __name__ == "__main__":
     unittest.main()
