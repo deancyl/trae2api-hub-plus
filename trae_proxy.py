@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.13"
+VERSION = "1.13.14"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7433,6 +7433,7 @@ TRAE_ERROR_MAP = {
     4008: (429, "quota_exceeded"),   # 免费额度用尽，不是 4015 风控
     4011: (429, "rate_limited"),     # 上游限流：终止本次请求并短暂冷却账号
     4023: (400, "model_unknown"),    # 模型未知 -> 用 model_list 的 name
+    4031: (429, "activity_quota_exceeded"),  # 免费活动日/周期额度用尽（如 MiniMax-M4）
 }
 
 

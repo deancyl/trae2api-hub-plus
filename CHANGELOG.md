@@ -1,3 +1,18 @@
+## [1.13.14] - 2026-12-15
+
+### 修复
+
+- **根治 `v3/create_agent_task` 连续工具调用触发 `4000105: missing history count exceeded for session ...`**：
+  - 根因：在未携带 `history_id_list` 的无状态/工具结果续传回合，`build_v3_agent_request()` 仍复用了基于 `session_key` 的固定 `conversation_id`，导致同一 `conversation_id` 在服务端累积大量未关联的历史条目，超过阈值后被服务端以 `4000105` 拒绝。
+  - 修复：所有非 `history_id_list` 续聊的新开/工具结果回合统一生成全新随机 24 位 `conversation_id`（仍保留 `TRAE_V5_CONVERSATION_ID` 调试覆写），彻底杜绝 `4000105` 报错。
+- **精准识别 Trae `4031`（模型免费活动日/周期额度上限）为 HTTP 429 并输出可读重置时间**：
+  - 根因：`4031` 报错的 `message` 为空且配额详情位于 `extra` JSON 中，此前未被 `TRAE_ERROR_MAP` 收录而被误报为 `HTTP 502`（`v3 agent error 4031: v3 agent error`）并反复无意义重试。
+  - 修复：在 `TRAE_ERROR_MAP` 注册 `4031 -> (429, "activity_quota_exceeded")`，并在 `iter_v3_agent_deltas()` 中自动解析 `extra` 的 `hit_rule`、`activity_id` 与 `next_flash` 重置时间，给出清晰中文提示（不影响同账号其他模型继续使用）。
+
+### 验证
+
+- `test_v5_client`（29/29 OK，新增 `test_v3_agent_tool_turns_use_fresh_conversation_id_preventing_4000105`、`test_v3_agent_4031_maps_to_429_with_readable_quota_message`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.13] - 2026-12-15
 
 ### 核心突破与修复

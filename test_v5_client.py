@@ -816,6 +816,44 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(V5.resolve_v5_agent_type("future-v3-model"), "solo_agent_remote")
         V5.clear_agent_type_cache()
 
+    def test_v3_agent_tool_turns_use_fresh_conversation_id_preventing_4000105(self):
+        """Non-history_id_list turns (e.g. repeated tool-results turns on the same Codex session)
+        must use a fresh conversation_id so Trae never rejects with 4000105 missing history count exceeded."""
+        payload = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "run check"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "exec", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            ],
+        }
+        b1, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
+        )
+        b2, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
+        )
+        self.assertNotEqual(
+            b1["conversation_id"], b2["conversation_id"],
+            "repeated stateless/tool turns must not reuse the same conversation_id with empty history_id_list",
+        )
+
+    def test_v3_agent_4031_maps_to_429_with_readable_quota_message(self):
+        """Trae 4031 (daily activity quota limit with empty message & JSON extra) maps to HTTP 429
+        with readable quota detail instead of HTTP 502 'v3 agent error 4031: v3 agent error'."""
+        raw = FakeStream([
+            "event:error\n",
+            'data:{"code":4031,"message":"","extra":"{\\"next_flash\\":1797350400000,\\"hit_rule\\":\\"day\\",\\"activity_id\\":\\"minimax_new_user_20261203\\"}"}\n',
+        ])
+        resp = V5.V3AgentStreamResponse(raw, None, {}, turn_count=1, store=self.store)
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            list(P._solo_deltas(resp))
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertIn("4031", ctx.exception.detail)
+        self.assertIn("额度", ctx.exception.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

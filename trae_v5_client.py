@@ -1192,11 +1192,12 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         return body, state, full_to_orig, {"mode": "user_followup", "turn_count": len(turns)}
 
     # Case 2: Fresh turn OR tool-results / stateless continuation
+    # Always mint a fresh conversation_id when not continuing a cached history_id_list,
+    # otherwise repeated tool-results turns on the same session_key accumulate orphaned
+    # server histories and trigger Trae 4000105 (missing history count exceeded).
     override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
     if override_cid:
         conv_id = override_cid
-    elif cache_key and not force_fresh:
-        conv_id = _deterministic_oid(cache_key)
     else:
         conv_id = uuid.uuid4().hex[:24]
 
@@ -1413,7 +1414,31 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 if term is not None:
                     raise term
             code = obj.get("code")
-            msg = obj.get("message") or obj.get("msg") or str(obj.get("error") or "v3 agent error")
+            msg = str(obj.get("message") or obj.get("msg") or "").strip()
+            if not msg and str(code) == "4031":
+                extra_info = {}
+                raw_extra = obj.get("extra")
+                if isinstance(raw_extra, str) and raw_extra.strip():
+                    try:
+                        extra_info = json.loads(raw_extra)
+                    except Exception:
+                        extra_info = {}
+                elif isinstance(raw_extra, dict):
+                    extra_info = raw_extra
+                rule = str(extra_info.get("hit_rule") or "day").strip()
+                act_id = str(extra_info.get("activity_id") or "").strip()
+                reset_hint = ""
+                nf = extra_info.get("next_flash")
+                if isinstance(nf, (int, float)) and nf > 1_000_000_000:
+                    try:
+                        ts = nf / 1000.0 if nf > 10_000_000_000 else float(nf)
+                        reset_hint = "，预计 %s 重置" % time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+                    except Exception:
+                        pass
+                act_hint = ("，活动: %s" % act_id) if act_id else ""
+                msg = "当前模型免费活动额度已达上限（规则: %s%s%s），请切换其他模型或稍后重试" % (rule, act_hint, reset_hint)
+            if not msg:
+                msg = str(obj.get("error") or "v3 agent error")
             if callable(status_mapper):
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
