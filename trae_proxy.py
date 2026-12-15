@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.22"
+VERSION = "1.14.0"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -8629,8 +8629,15 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
         _params = body_obj.get("parameters") or {}
         # Built-in Trae models receive reasoning_effort_level; external ones
         # reasoning_effort. Reading only the latter left the usage log empty.
-        usage_ctx["effort"] = (_params.get("reasoning_effort_level")
-                            or _params.get("reasoning_effort"))
+        _eff = (_params.get("reasoning_effort_level")
+                or _params.get("reasoning_effort"))
+        if not _eff and solo_model:
+            try:
+                import trae_v5_client as _v5c
+                _eff = _v5c.extract_normalized_effort(payload) or None
+            except Exception:
+                _eff = None
+        usage_ctx["effort"] = _eff
         usage_ctx["realm"] = realm
         usage_ctx["model_key"] = model_key
 

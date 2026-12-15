@@ -1,3 +1,23 @@
+## [1.14.0] - 2026-12-15
+
+### 里程碑稳定版：全链路边界审计加固（消除潜在 4000105 / 长会话锚点偏移 / 遥测缺失）
+
+本版本汇总 `v1.13.13` ~ `v1.13.22` 的核心架构升级（官方 3.4.36 `v3/create_agent_task` 引擎、商业 KV-Cache 97%+ 命中、3 轮账单同项目归组、1:1 官方思考档位与默认 Max 1M 上下文），并在发布前完成了全链路边界审计，彻底修复 4 处隐蔽技术债：
+
+- **纯文本多轮 `user_followup` 纳入 3 轮同会话门禁**（`trae_v5_client.py`）：
+  - 新增 `_try_reuse_v3_session_id()`，修复 `Case 1 (user_followup)` 此前未计入 `_V3_SESSION_GROUPS` 导致纯聊天第 4 轮（或工具第 3 轮后紧跟用户追问）误触 Trae `4000105: missing history count exceeded` 的隐患；满 3 轮后无缝轮转至新 `session_id` 并保持 KV-Cache 前缀连续。
+- **长会话 Epoch 压缩锚点跳过 `<environment_context>` 模板**（`trae_v5_client.py`）：
+  - 修复 `_format_history_epoch()` 在超长会话触发锚点重基时，将 Codex 注入的 `<environment_context>` 当成 `first_user_line` 钉在顶部的隐患，确保压缩后始终钉住首条真实用户任务目标。
+- **`force_fresh` 轮转与 Max 模式 400 自愈解耦**（`trae_v5_client.py`）：
+  - `_alloc_v3_session_id(..., force_fresh=True)` 同步覆写分组记录，避免残留旧计数器；
+  - `open_v3_agent_chat()` 在开启 `mode_type=2` 遇 HTTP 400 时，先保留原 `agent_type` 降级去掉 `mode_type` 重试，再决定是否翻转 `agent_type`，避免误缓存错误 `agent_type`。
+- **补全 SOLO / Codex 路径 `usage.jsonl` 思考强度记录**（`trae_proxy.py`）：
+  - 修复 `usage_ctx["effort"]` 仅读取 `body_obj["parameters"]` 导致 SOLO 路径 `reasoning_effort` 留空的问题，现已准确记录 `light / high / extra_high`。
+
+### 验证
+
+- 全部 5 套回归测试 **342/342 PASS**：`test_v5_client`（44/44 OK）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.22] - 2026-12-15
 
 ### 根治大写入命令截断误判 + 支持 Max 更大上下文模型默认显式开启

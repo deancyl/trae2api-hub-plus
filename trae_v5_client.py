@@ -361,12 +361,12 @@ def _alloc_v3_session_id(cache_key, force_fresh=False):
     override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
     if override_cid:
         return override_cid, 1
-    if not cache_key or force_fresh:
+    if not cache_key:
         return uuid.uuid4().hex[:24], 1
     max_turns = _v3_session_group_max_turns()
     with _V3_EPOCH_LOCK:
         entry = _V3_SESSION_GROUPS.get(cache_key)
-        if entry is not None and entry[1] < max_turns:
+        if not force_fresh and entry is not None and entry[1] < max_turns:
             entry[1] += 1
             _V3_SESSION_GROUPS.move_to_end(cache_key)
             return entry[0], entry[1]
@@ -376,6 +376,30 @@ def _alloc_v3_session_id(cache_key, force_fresh=False):
         while len(_V3_SESSION_GROUPS) > 512:
             _V3_SESSION_GROUPS.popitem(last=False)
         return sid, 1
+
+
+def _try_reuse_v3_session_id(cache_key, expected_sid):
+    """Attempt to consume 1 slot on expected_sid for native user_followup without exceeding max_turns."""
+    override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
+    if override_cid:
+        return True
+    if not cache_key or not expected_sid:
+        return False
+    max_turns = _v3_session_group_max_turns()
+    with _V3_EPOCH_LOCK:
+        entry = _V3_SESSION_GROUPS.get(cache_key)
+        if entry is not None and entry[0] == expected_sid:
+            if entry[1] < max_turns:
+                entry[1] += 1
+                _V3_SESSION_GROUPS.move_to_end(cache_key)
+                return True
+            return False
+        # State came from before group tracking or external seed: allow 1 more turn up to max_turns
+        if max_turns >= 2:
+            _V3_SESSION_GROUPS[cache_key] = [expected_sid, 2]
+            _V3_SESSION_GROUPS.move_to_end(cache_key)
+            return True
+        return False
 
 
 def _invalidate_v3_session_group(cache_key):
@@ -460,10 +484,17 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
         return ""
     formatted = [_format_single_turn_stable(m, tool_cap=tool_cap) for m in turns]
     first_user_line = ""
+    fallback_user_line = ""
     for idx, m in enumerate(turns):
         if str(m.get("role") or "").strip().lower() == "user" and formatted[idx]:
-            first_user_line = formatted[idx][:3000]
-            break
+            raw_txt = _extract_text_content(m.get("content")).strip()
+            if not fallback_user_line:
+                fallback_user_line = formatted[idx][:3000]
+            if raw_txt and not _is_system_boilerplate_user_text(raw_txt):
+                first_user_line = formatted[idx][:3000]
+                break
+    if not first_user_line:
+        first_user_line = fallback_user_line
 
     anchor = _get_v3_epoch_anchor(cache_key)
     if anchor < 0 or anchor >= len(turns):
@@ -1517,12 +1548,14 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         return body
 
     # Case 1: Native multi-turn user follow-up using cached history_id_list
+    # Must also obey the 3-turn-per-session_id cap to prevent Trae 4000105 on Turn 4.
     if (
         state is not None
         and state.history_id_list
         and last_role == "user"
         and state.turn_count > 0
         and len(turns) == state.turn_count + 2
+        and _try_reuse_v3_session_id(cache_key, state.conversation_id)
     ):
         state.orig_to_full = orig_to_full
         state.full_to_orig = full_to_orig
@@ -1682,6 +1715,42 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 exc.close()
             except Exception:
                 pass
+            # If Max mode (mode_type=2) was sent, first retry same agent_type without mode_type
+            # so a rejected mode_type never mis-caches the wrong agent_type.
+            if body.get("mode_type") == 2:
+                headers_std = build_v3_agent_headers(account, client_meta=client_meta)
+                body_std, state_std, full_std, meta_std = build_v3_agent_request(
+                    account, payload, model_key,
+                    display_name=display_name, session_key=session_key,
+                    store=used_store, force_fresh=True,
+                    agent_type_override=cur_agent,
+                    remote_agent_models=remote_agent_models,
+                    device_id=headers_std.get("X-Device-Id") or "",
+                    ide_version=headers_std.get("X-Ide-Version") or "3.4.36",
+                    use_max_mode=False,
+                )
+                req_std = urllib.request.Request(
+                    V3_AGENT_CREATE_URL,
+                    data=json.dumps(body_std, ensure_ascii=False).encode("utf-8"),
+                    headers=headers_std,
+                    method="POST",
+                )
+                try:
+                    raw_resp = urllib.request.urlopen(req_std, timeout=timeout)
+                    state, full_to_orig, meta = state_std, full_std, meta_std
+                    body = body_std
+                    return V3AgentStreamResponse(
+                        raw_resp, state, full_to_orig, meta.get("turn_count", 0),
+                        store=used_store, account=account, client_meta=client_meta,
+                        timeout=timeout, request_body=body,
+                    )
+                except urllib.error.HTTPError as exc_std:
+                    if exc_std.code != 400:
+                        raise
+                    try:
+                        exc_std.close()
+                    except Exception:
+                        pass
             headers2 = build_v3_agent_headers(account, client_meta=client_meta)
             body2, state2, full_to_orig2, meta2 = build_v3_agent_request(
                 account, payload, model_key,

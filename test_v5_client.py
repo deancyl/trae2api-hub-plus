@@ -1226,6 +1226,50 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         )
         self.assertNotIn("mode_type", b_std)
 
+    def test_v3_agent_user_followup_respects_3_turn_session_cap_preventing_4000105(self):
+        """Pure-chat multi-turn user_followup must ALSO respect the 3-turn-per-session_id cap
+        and rotate to a fresh session_id on Turn 4 instead of reusing the same session_id into 4000105."""
+        V5.reset_v3_session_groups()
+        skey = "pure-chat-4turns"
+        msgs = [{"role": "user", "content": "Turn 1 goal"}]
+        sids = []
+        modes = []
+        for t in range(1, 5):
+            if t > 1:
+                msgs.append({"role": "assistant", "content": f"Reply {t-1}"})
+                msgs.append({"role": "user", "content": f"Turn {t} followup"})
+            body, st, _, meta = V5.build_v3_agent_request(
+                self.acc, {"model": "DeepSeek-V4.1-Flash", "messages": list(msgs)},
+                "deepseek-v4.1-flash", session_key=skey, store=self.store,
+            )
+            sids.append(body["session_id"])
+            modes.append(meta["mode"])
+            # Simulate server returning history_ids and persisting session state
+            st.history_id_list.append(f"hid_{t}_u")
+            st.history_id_list.append(f"hid_{t}_a")
+            st.turn_count = len(msgs)
+            self.store.put(st)
+        self.assertEqual(sids[0], sids[1])
+        self.assertEqual(sids[1], sids[2])
+        self.assertNotEqual(sids[2], sids[3], "Turn 4 user_followup MUST rotate session_id to avoid 4000105")
+        self.assertEqual(modes[3], "fresh")
+
+    def test_v3_agent_epoch_compaction_pins_real_root_goal_not_environment_context(self):
+        """When a long Codex thread exceeds max_chars and rebases its epoch anchor,
+        the pinned root goal at the top MUST be the real user task, never <environment_context>."""
+        turns = [
+            {"role": "user", "content": "<environment_context>\n<cwd>D:\\Codex\\demo</cwd>\n</environment_context>"},
+            {"role": "user", "content": "REAL_ROOT_TASK: build 3D neon runner"},
+        ]
+        for i in range(1, 10):
+            turns.append({"role": "assistant", "content": f"step {i} " + ("x" * 7000)})
+            turns.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"out {i} " + ("y" * 7000)})
+        out = V5._format_history_epoch(turns, cache_key="compact-real-root", max_chars=24000, tool_cap=8000)
+        self.assertTrue(
+            out.startswith("User: REAL_ROOT_TASK: build 3D neon runner"),
+            f"Compacted epoch must pin real root task at top, got: {out[:120]!r}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
