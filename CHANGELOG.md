@@ -1,3 +1,24 @@
+## [1.14.1] - 2026-12-15
+
+### 修复：上游空返回（内容审核静默拦截）连坐冻结账号，误报 `503 no usable account`
+
+**现象**：某个会话的请求被 Trae CN 上游内容审核静默拦截（HTTP 200，但流里没有任何正文/思考/工具调用）后，Codex 报 `503 Service Unavailable: no usable account for realm 'cn': all are disabled, cooling down, or expired`；同一时间段其他正常会话也一起报 503。
+
+**根因（全链路审计）**：
+
+1. 空流抛出 `502 returned empty content` 后进入 `_handle_envelope_account_cooldown()` 的兜底分支，固定冷却 **15s**——超过 `ERROR_COOLDOWN_WAIT_MAX = 10s` 自动等待上限，单号池直接无号可用；
+2. 该兜底分支调用 `note_error()` 时**没有传 `model`**，冷却的是**整个账号的所有模型**，而不只是出错的那个模型；
+3. 流内重开逻辑先冷却账号再重开，单号池下重开必然失败，真实原因被 `no usable account` 掩盖；Codex 自身的重试和其他并发会话在这 15s 里全部被拒。
+
+**修复**（`trae_proxy.py` / `trae_v5_client.py`）：
+
+- **空返回不再冷却账号**：识别 `returned empty content`（v5 / v3 / solo 三条链路），按单请求内容问题处理（和 `InvalidToolArguments` 一样），不伤账号、不连坐其他会话；
+- **空返回最多重开 1 次**（`EMPTY_CONTENT_MAX_RETRIES`）：偶发空流还能自愈，审核拦截是确定性的，重试多了只会白白浪费时间和积分；
+- **兜底冷却对齐单号池口径**：`_envelope_fallback_cooldown()` 单号池 3s / 多号池 15s，并且只冷却当前 `model`，不再冻结整个账号；
+- **错误提示讲清楚**：新增 `upstream_empty_response` 错误类型，中文说明可能是审核拦截、账号没有被冷却、可以直接重试或改写内容；
+- **空流诊断证据**：错误详情附带本次收到的 SSE 事件名和 `finish_reason`（例如 `content_filter`），方便区分审核拦截和上游故障；
+- 新增回归 `test_issue_empty_cooldown.py`（8 项）。
+
 ## [1.14.0] - 2026-12-15
 
 ### 里程碑稳定版：全链路边界审计加固（消除潜在 4000105 / 长会话锚点偏移 / 遥测缺失）

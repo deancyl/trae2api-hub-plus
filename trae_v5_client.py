@@ -1232,6 +1232,20 @@ def _normalize_tool_args(acc_args, last_chunk):
     raise ValueError("invalid tool arguments JSON: %s" % text[:160])
 
 
+def _note_seen_event(seen, name, cap=12):
+    """Record distinct SSE event names (bounded) for empty-stream diagnostics."""
+    if name and name not in seen and len(seen) < cap:
+        seen.append(name)
+
+
+def _empty_content_detail(endpoint, seen_events, finish_reason):
+    """Empty-stream error detail. Keeps the 'returned empty content' marker that
+    trae_proxy uses to skip account cooldown, plus evidence (event names and
+    finish_reason such as content_filter) to tell moderation from glitches."""
+    return "%s returned empty content (events: %s; finish=%s)" % (
+        endpoint, ",".join(seen_events) or "-", finish_reason or "-")
+
+
 def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                    upstream_error_cls=RuntimeError, invalid_args_cls=ValueError):
     """Parse /api/agent/v5/generate SSE into (delta, finish_reason, usage) tuples.
@@ -1252,6 +1266,7 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     turn_count = getattr(v5_resp, "turn_count", 0)
 
     cur_event = ""
+    seen_events = []
     last_queue_pos = None
     last_queue_ts = 0.0
     for raw_line in v5_resp:
@@ -1273,6 +1288,7 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             continue
         if not isinstance(obj, dict):
             continue
+        _note_seen_event(seen_events, cur_event)
 
         if cur_event == "context_config":
             cid = str(obj.get("context_id") or "").strip()
@@ -1448,7 +1464,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         yield {"content": fallback_txt}, None, None
         finish_reason = finish_reason or "stop"
     else:
-        raise upstream_error_cls(502, "v5/generate returned empty content")
+        raise upstream_error_cls(
+            502, _empty_content_detail("v5/generate", seen_events, finish_reason))
 
     yield {}, finish_reason, None
     if usage is not None:
@@ -1854,6 +1871,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
     turn_count = getattr(v3_resp, "turn_count", 0)
 
     cur_event = ""
+    seen_events = []
     last_queue_pos = None
     last_queue_ts = 0.0
     for raw_line in v3_resp:
@@ -1875,6 +1893,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             continue
         if not isinstance(obj, dict):
             continue
+        _note_seen_event(seen_events, cur_event)
 
         if cur_event == "task_created":
             arid = str(obj.get("agent_run_id") or "").strip()
@@ -2056,7 +2075,8 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         yield {"content": fallback_txt}, None, None
         finish_reason = finish_reason or "stop"
     else:
-        raise upstream_error_cls(502, "v3/create_agent_task returned empty content")
+        raise upstream_error_cls(
+            502, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason))
 
     yield {}, finish_reason, None
     if usage is not None:

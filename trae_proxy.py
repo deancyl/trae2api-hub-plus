@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.0"
+VERSION = "1.14.1"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -8267,6 +8267,13 @@ def friendly_upstream_error(code, detail):
         return ("上游鉴权失败（Trae 1001）：网关已尝试刷新 token 并换号；"
                 "若持续出现请重新导入该账号凭证。上游详情：%s"
                 % (detail[:200] or "(无详情)"), "authentication_error")
+    # 0.8) v1.14.1：上游空返回（HTTP 200 但无任何正文/思考/工具调用）
+    if EMPTY_CONTENT_MARKER in detail:
+        return ("上游返回空内容（HTTP 200，但未产出任何正文/思考/工具调用）："
+                "常见于上游内容安全审核静默拦截，或上游单次异常。网关已自动重试 1 次；"
+                "账号未被冷却，其他会话不受影响。若同一输入反复出现，请调整输入内容"
+                "或切换模型后重试。上游详情：%s" % detail[:300],
+                "upstream_empty_response")
     # 1) 上游内容安全审核（确定性拒绝，先于瞬时判断——重试无效）
     if any(m in detail for m in _CONTENT_POLICY_MARKERS):
         return ("上游内容安全审核未通过 (DataInspectionFailed)：输入可能含不当内容，"
@@ -8347,6 +8354,26 @@ def _note_provider_terminal(account, exc, model):
         pass
 
 
+# v1.14.1：上游 HTTP 200 + 流里无正文/思考/工具调用（内容审核静默拦截或单次异常）。
+# 这是**单请求内容问题**，不是账号不可用：冷却账号会让唯一账号进入超过
+# ERROR_COOLDOWN_WAIT_MAX 的冷却窗口，进而把本次重开与所有并发会话一起误杀成
+# 「503 no usable account」，掩盖真实原因（codex thread 01a27938 实锤）。
+EMPTY_CONTENT_MARKER = "returned empty content"
+# 空返回最多重开 1 次：偶发空流可自愈；审核拦截是确定性的，多试只是浪费时间/积分。
+EMPTY_CONTENT_MAX_RETRIES = 1
+
+
+def _is_empty_content_error(exc_or_detail):
+    detail = exc_or_detail if isinstance(exc_or_detail, str) else (
+        getattr(exc_or_detail, "detail", "") or "")
+    return EMPTY_CONTENT_MARKER in detail
+
+
+def _envelope_fallback_cooldown(total):
+    """兜底信封错误的冷却秒数：单号池必须落在自动等待预算内（与 open_upstream 同口径）。"""
+    return 3 if total <= 1 else 15
+
+
 def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None):
     """Apply account state for a non-200 SSE envelope."""
     if isinstance(exc, TerminalProviderError):
@@ -8358,6 +8385,13 @@ def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None
     if isinstance(exc, InvalidToolArguments):
         # issue #37：坏参数是模型生成内容的问题，**不是账号不可用**——
         # 记录成账号冷却会让一个健康账号被无辜停用（还会解绑会话）。
+        return
+    if _is_empty_content_error(detail):
+        # v1.14.1：内容/审核空返回不伤账号、不连坐其他会话（见 EMPTY_CONTENT_MARKER）。
+        log("upstream empty content on '%s' (%s) - account %s NOT cooled"
+            % (model, detail[:160],
+               str(getattr(account, "uid", "") or "")[:8]),
+            level="WARN", tag="chat")
         return
     if not account or not hasattr(account, "note_error"):
         return
@@ -8419,8 +8453,11 @@ def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None
             log("account %s session dead via envelope (TOKEN_EXPIRE) - disabled"
                 % account.uid[:8], level="ERROR")
     else:
+        # v1.14.1：①单号池压到 3s（落在 ERROR_COOLDOWN_WAIT_MAX 内，重开可等待续上）；
+        # ②带 model 只隔离当前模型——旧实现不传 model，会把整个账号所有模型冻结。
         account.note_error("envelope HTTP %s: %s" % (status_int, detail[:80]),
-                           code=status_int, cooldown=15)
+                           code=status_int, model=model,
+                           cooldown=_envelope_fallback_cooldown(total))
 
 def should_retry_envelope(exc, emitted_bytes, attempt):
     # issue #37：坏参数是**模型内容问题**，不是瞬时上游故障——绝不自动重发
@@ -8443,6 +8480,8 @@ def should_retry_envelope(exc, emitted_bytes, attempt):
     # 401/403 (含 10605 排队被拒) 与 429 在未吐出字节前均允许通过 reopen 换号重试
     if status_int in (401, 403, 429):
         return True
+    if _is_empty_content_error(detail):
+        return attempt < EMPTY_CONTENT_MAX_RETRIES
     return _is_transient_upstream(status_int, detail)
 
 
