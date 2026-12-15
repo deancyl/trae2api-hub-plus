@@ -1,3 +1,21 @@
+## [1.13.19] - 2026-12-15
+
+### 优化与修复
+
+- **Codex 桌面端思考档位显示与 Trae CN 官方 1:1 严格对齐**（`trae_agents.py`、`trae_v5_client.py`）：
+  - 移除 `build_codex_desktop_catalog()` 写死的 4 档（`low/medium/high/xhigh`）与固定默认 `medium`，改为实时按 Trae CN 官方 `/v1/models` 返回的 `reasoning_efforts`、`reasoning_default_effort`、`reasoning_can_disable` 生成：
+    - 3 档模型（`DeepSeek-V4.1-Flash`、`GLM-5.4`、`MiniMax-M4` 等）：仅显示官方真实支持的 `low (light)` / `high` / `xhigh (extra_high)`，默认档与官方一致（如 `MiniMax-M4` 默认 `xhigh`、`DeepSeek-V4.1-Flash` 默认 `high`）；
+    - 2 档模型（`Seed-Code`、`Step-5`、`Seed-2.1-*`）：仅显示 `low (light)` / `high`；
+    - 仅开关型模型（`Kuka-T`、`MiMo-*`、`MiniMax-M3`、`Seed-Evolving`）：仅显示 `none (关闭思考)` / `high (开启思考)`。
+  - 同步将 `extract_normalized_effort()` 中的 `low` 归一为 Trae 原生档位名 `"light"`。
+- **大幅降低 `v3/create_agent_task` 单轮积分消耗（每轮省 >50% 无缓存输入 token）**：
+  - 排查 `usage.jsonl` 发现：由于 `v3/create_agent_task` 每次工具续传新开 `conversation_id` 无 KV-cache 命中（`cached_tokens=0`），`v1.13.17` 将内联上下文设到 `120KB` 导致每轮单次请求高达 ~`76,000` 无缓存 prompt tokens（197 轮累计 907 万 tokens）。
+  - 优化：`v3/create_agent_task` 默认内联预算精调至 `52KB`（`recent_tool_max=10000`, `recent_window=8`，支持 `TRAE_V3_CONTEXT_MAX_CHARS` 按需调节），在保证根任务目标与近期 10KB 读文件不截断、不重读的前提下，将单轮无缓存输入从 ~`76K` 压降至 ~`32K` tokens。
+
+### 验证
+
+- `test_v5_client`（38/38 OK，新增 2 项官方档位对齐与预算控制单测）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.18] - 2026-12-15
 
 ### 同类问题全链路对齐与思考档位透传

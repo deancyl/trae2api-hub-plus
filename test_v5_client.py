@@ -1028,8 +1028,76 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             "messages": [{"role": "user", "content": "quick answer"}],
         }
         b2, _, _, _ = V5.build_v3_agent_request(self.acc, payload_low, "deepseek-v4.1-flash", store=self.store)
-        self.assertEqual(b2.get("reasoning_effort"), "low")
-        self.assertEqual(b2.get("reasoning_effort_level"), "low")
+        self.assertEqual(b2.get("reasoning_effort"), "light")
+        self.assertEqual(b2.get("reasoning_effort_level"), "light")
+
+    def test_codex_desktop_catalog_reasoning_levels_match_trae_official(self):
+        """Codex Desktop catalog supported_reasoning_levels & default_reasoning_level must match Trae CN official."""
+        import trae_agents
+        models = [
+            {
+                "id": "DeepSeek-V4.1-Flash",
+                "supports_reasoning": True,
+                "reasoning_efforts": ["light", "high", "extra_high"],
+                "reasoning_default_effort": "high",
+            },
+            {
+                "id": "MiniMax-M4",
+                "supports_reasoning": True,
+                "reasoning_efforts": ["light", "high", "extra_high"],
+                "reasoning_default_effort": "extra_high",
+            },
+            {
+                "id": "Seed-Code",
+                "supports_reasoning": True,
+                "reasoning_efforts": ["light", "high"],
+                "reasoning_default_effort": "high",
+            },
+            {
+                "id": "Kuka-T",
+                "supports_reasoning": True,
+                "reasoning_efforts": None,
+                "reasoning_default_effort": None,
+                "reasoning_can_disable": True,
+            },
+        ]
+        cat = json.loads(trae_agents.build_codex_desktop_catalog(models))
+        by_slug = {m["slug"]: m for m in cat["models"]}
+
+        # 3-level model (no fake 'medium')
+        self.assertEqual([x["effort"] for x in by_slug["DeepSeek-V4.1-Flash"]["supported_reasoning_levels"]], ["low", "high", "xhigh"])
+        self.assertEqual(by_slug["DeepSeek-V4.1-Flash"]["default_reasoning_level"], "high")
+
+        # MiniMax-M4 default is extra_high -> xhigh
+        self.assertEqual(by_slug["MiniMax-M4"]["default_reasoning_level"], "xhigh")
+
+        # 2-level model
+        self.assertEqual([x["effort"] for x in by_slug["Seed-Code"]["supported_reasoning_levels"]], ["low", "high"])
+        self.assertEqual(by_slug["Seed-Code"]["default_reasoning_level"], "high")
+
+        # Toggle-only model (none / high)
+        self.assertEqual([x["effort"] for x in by_slug["Kuka-T"]["supported_reasoning_levels"]], ["none", "high"])
+        self.assertEqual(by_slug["Kuka-T"]["default_reasoning_level"], "high")
+
+    def test_v3_agent_default_context_budget_stays_lean_for_credit_economy(self):
+        """Default v3/create_agent_task inline context stays lean (~52KB) to avoid 76K-token credit burn,
+        while still retaining root goal and recent 8KB tool output."""
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "ROOT_BUDGET_GOAL"},
+                {"role": "assistant", "content": "m" * 100000},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "content": ("k" * 7000) + "RECENT_END_OK"},
+            ],
+        }
+        body, _, _, _ = V5.build_v3_agent_request(self.acc, payload, "deepseek-v4.1-flash", store=self.store)
+        ui_prompt = json.loads(body["render_context"]["variables"])["user_input"]
+        self.assertIn("ROOT_BUDGET_GOAL", ui_prompt)
+        self.assertIn("RECENT_END_OK", ui_prompt)
+        self.assertLessEqual(len(ui_prompt), 56000)
 
 
 if __name__ == "__main__":

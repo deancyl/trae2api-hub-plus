@@ -479,6 +479,59 @@ def _read_codex_instructions(codex_home):
     return _DEFAULT_CODEX_INSTRUCTIONS
 
 
+_TRAE_EFFORT_TO_CODEX = {
+    "none": ("none", "关闭思考"),
+    "off": ("none", "关闭思考"),
+    "light": ("low", "轻量思考 (light)"),
+    "low": ("low", "轻量思考 (low)"),
+    "medium": ("medium", "均衡思考 (medium)"),
+    "high": ("high", "深度推理 (high)"),
+    "extra_high": ("xhigh", "极限深度推理 (extra_high)"),
+    "xhigh": ("xhigh", "极限深度推理 (extra_high)"),
+    "max": ("xhigh", "极限深度推理 (max)"),
+}
+
+
+def _codex_reasoning_for_model(m):
+    """Map Trae CN official reasoning metadata to exact Codex Desktop reasoning levels."""
+    raw_efforts = m.get("reasoning_efforts")
+    raw_default = str(m.get("reasoning_default_effort") or "").strip().lower()
+    can_disable = bool(m.get("reasoning_can_disable"))
+    supports_reasoning = m.get("supports_reasoning")
+
+    levels = []
+    seen_eff = set()
+    if isinstance(raw_efforts, list) and raw_efforts:
+        for e in raw_efforts:
+            k = str(e or "").strip().lower()
+            mapped = _TRAE_EFFORT_TO_CODEX.get(k)
+            if mapped and mapped[0] not in seen_eff:
+                seen_eff.add(mapped[0])
+                levels.append({"effort": mapped[0], "description": mapped[1]})
+        if can_disable and "none" not in seen_eff:
+            levels.insert(0, {"effort": "none", "description": "关闭思考"})
+            seen_eff.add("none")
+        def_mapped = _TRAE_EFFORT_TO_CODEX.get(raw_default)
+        default_level = def_mapped[0] if (def_mapped and def_mapped[0] in seen_eff) else (levels[-1]["effort"] if levels else "high")
+        return default_level, levels
+
+    if can_disable:
+        return "high", [
+            {"effort": "none", "description": "关闭思考"},
+            {"effort": "high", "description": "开启思考（官方默认）"},
+        ]
+
+    if supports_reasoning is False:
+        return "none", []
+
+    # Fallback only when model metadata has no official effort fields at all
+    return "high", [
+        {"effort": "low", "description": "轻量思考 (light)"},
+        {"effort": "high", "description": "深度推理 (high)"},
+        {"effort": "xhigh", "description": "极限深度推理 (extra_high)"},
+    ]
+
+
 def build_codex_desktop_catalog(models, base_instructions=None):
     """Build Codex Desktop model-catalogs JSON with consumption rate badges."""
     instr = base_instructions or _DEFAULT_CODEX_INSTRUCTIONS
@@ -506,6 +559,7 @@ def build_codex_desktop_catalog(models, base_instructions=None):
         desc = "Trae2API-Hub · %s · 上下文 %s / 输出 %dK%s" % (
             rate_desc, ctx_label, max_out // 1000, " · 支持看图" if multimodal else ""
         )
+        default_reasoning_level, supported_reasoning_levels = _codex_reasoning_for_model(m)
         entries.append({
             "shell_type": "shell_command",
             "visibility": "list",
@@ -516,7 +570,7 @@ def build_codex_desktop_catalog(models, base_instructions=None):
             "upgrade": None,
             "base_instructions": instr,
             "model_messages": {"instructions_template": instr},
-            "supports_reasoning_summaries": True,
+            "supports_reasoning_summaries": bool(supported_reasoning_levels),
             "default_reasoning_summary": "none",
             "support_verbosity": True,
             "default_verbosity": "low",
@@ -544,13 +598,8 @@ def build_codex_desktop_catalog(models, base_instructions=None):
             "slug": mid,
             "display_name": display_name,
             "description": desc,
-            "default_reasoning_level": "medium",
-            "supported_reasoning_levels": [
-                {"effort": "low", "description": "快速响应"},
-                {"effort": "medium", "description": "均衡思考（推荐）"},
-                {"effort": "high", "description": "深度推理"},
-                {"effort": "xhigh", "description": "极限深度推理"},
-            ],
+            "default_reasoning_level": default_reasoning_level,
+            "supported_reasoning_levels": supported_reasoning_levels,
             "include_plugin_usage_instructions": False,
             "include_apps_usage_instructions": False,
             "node_repl_auto_review_required": False,

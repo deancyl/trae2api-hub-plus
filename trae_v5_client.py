@@ -307,12 +307,22 @@ def _split_system_and_turns(messages):
 
 
 _EFFORT_CANONICAL = {
-    "none": "none", "off": "none", "disabled": "none", "minimal": "low",
-    "light": "low", "low": "low",
+    "none": "none", "off": "none", "disabled": "none", "minimal": "light",
+    "light": "light", "low": "light",
     "medium": "medium", "med": "medium", "balanced": "medium",
     "high": "high",
     "xhigh": "extra_high", "extra_high": "extra_high", "ultra": "extra_high", "max": "extra_high",
 }
+
+
+def v3_context_max_chars():
+    """Lean default inline context budget for v3/create_agent_task (~52KB -> ~32K tokens)
+    to prevent 76K-token uncached credit burn while keeping root goal + full recent reads."""
+    try:
+        val = int(str(os.environ.get("TRAE_V3_CONTEXT_MAX_CHARS") or "52000").strip())
+        return max(16000, min(val, 200000))
+    except (TypeError, ValueError):
+        return 52000
 
 
 def extract_normalized_effort(payload):
@@ -1310,11 +1320,12 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "rule_type": "always_apply",
         })
 
+    v3_budget = v3_context_max_chars()
     billing_title = None
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
     elif last_role == "user":
-        inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=120000, recent_tool_max=16000, recent_window=12)
+        inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=v3_budget, recent_tool_max=10000, recent_window=8)
         latest_user = _extract_text_content(turns[-1].get("content")) or "Continue."
         billing_title = latest_user[:240]
         if inline_ctx:
@@ -1327,7 +1338,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         else:
             user_txt = latest_user
     else:
-        inline_ctx = _format_history_bootstrap(turns, max_chars=120000, recent_tool_max=16000, recent_window=12)
+        inline_ctx = _format_history_bootstrap(turns, max_chars=v3_budget, recent_tool_max=10000, recent_window=8)
         billing_title = _first_user_preview(turns, max_chars=240) or "Continue task"
         user_txt = (
             "## Prior Conversation & Latest Tool Outputs\n\n"
