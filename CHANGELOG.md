@@ -1,3 +1,19 @@
+## [1.13.7] - 2026-12-15
+
+### 新增 / 修复
+
+- **`Kuka-T` 上游 v5 集群 5xx 自动降级 `v3/llm_utils_chat` 兜底**：
+  - 当 Trae CN `/api/agent/v5/*` 后端集群出现全局 TLB `502/503/504` 时，`trae_proxy.py` 的 `_open_solo_upstream()` 对 `Kuka-T` 自动放开降级至 `v3/llm_utils_chat`（v5 正常时仍优先走 `v5/generate`，非 5xx 如 401/429 仍保留真实 HTTP 状态码精准走鉴权/限流分支）。
+- **Codex Desktop 实时「排队提醒」机制（对齐官方客户端体验）**：
+  - `trae_proxy.py` 的 `_solo_deltas()` 与 `trae_v5_client.py` 的 `iter_v5_deltas()` 新增上游排队事件（`request_wait_in_queue` / `position`）解析，以节流方式（首帧立即推送，后续仅在名次变化且间隔 ≥8s 时更新）通过 `reasoning_content` 推送「`⏳ 当前模型请求量较高，已进入上游排队队列（第 N 位），正在等待处理…`」到 Codex 思考区；既不污染正文与工具调用，又能实时展示排队进度并保持长连接心跳不断流。
+- **Codex 模型目录全自动、零风控动态同步**：
+  - `trae_agents.py` 的 `sync_codex_desktop_catalog()` 新增 `only_if_exists=True` 与内容变更比对（无变化零写盘，空列表绝不覆写，100% 保护既有 24 模型与倍率配置）。
+  - `trae_proxy.py` 新增 `_CatalogAutoSyncWatcher`（仅监控本机 Trae CN `state.vscdb` 的 `mtime`，**零上游网络请求、0 封号风险**），网关启动时自动对齐一次并在后台每 60s 感知模型/倍率变化，自动热重载模型池并同步写入 `trae2api-hub-catalog.json`。
+
+### 验证
+
+- `test_v5_client`（16/16 OK，新增 `Kuka-T` 502 降级 v3、排队提醒 `reasoning_content` 透传、Codex 自动同步 `only_if_exists`/变更比对专项单测）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.6] - 2026-12-15
 
 ### 修复

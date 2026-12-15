@@ -566,11 +566,13 @@ def build_codex_desktop_catalog(models, base_instructions=None):
     return _dump_json({"models": entries})
 
 
-def sync_codex_desktop_catalog(models, home=None):
+def sync_codex_desktop_catalog(models, home=None, *, only_if_exists=False):
     """Sync model-catalogs/trae2api-hub-catalog.json if Codex home exists.
 
     Never overwrite an existing catalog with an empty model list (Codex Desktop
-    rejects an empty model_catalog_json at startup).
+    rejects an empty model_catalog_json at startup). When ``only_if_exists=True``,
+    skip creation if Codex was not configured yet; also skip disk writes if the
+    generated catalog is byte-identical to the file already on disk.
     """
     if not models:
         return None
@@ -578,6 +580,9 @@ def sync_codex_desktop_catalog(models, home=None):
     if not os.path.isdir(codex_home):
         return None
     cat_path = os.path.join(codex_home, "model-catalogs", "trae2api-hub-catalog.json")
+    exists = os.path.isfile(cat_path)
+    if only_if_exists and not exists:
+        return None
     instr = _read_codex_instructions(codex_home)
     content = build_codex_desktop_catalog(models, base_instructions=instr)
     try:
@@ -585,6 +590,13 @@ def sync_codex_desktop_catalog(models, home=None):
             return None
     except Exception:
         return None
+    if exists:
+        try:
+            with open(cat_path, "r", encoding="utf-8-sig") as fh:
+                if fh.read() == content:
+                    return None
+        except OSError:
+            pass
     _atomic_write_text(cat_path, content)
     return cat_path
 

@@ -343,7 +343,7 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIsNone(store.find_by_tool_call_ids(["call_dead_1"]))
 
     def test_v5_kuka_http_error_preserves_status_and_strips_html(self):
-        """Kuka-T HTTPError in _open_solo_upstream preserves HTTP status code and strips HTML noise."""
+        """Kuka-T 5xx on v5 falls back to v3; non-5xx preserves HTTP status code and strips HTML noise."""
         import io
         import urllib.error
         from unittest import mock
@@ -351,19 +351,34 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
 
         acc = _fake_account("u_test_123456")
         html_502 = b"<html>\n<head><title>502 Bad Gateway</title></head>\n<body>\n<center><h1>502 Bad Gateway</h1></center>\n<hr><center>TLB</center>\n</body>\n</html>"
+        html_429 = b"<html><head><title>429 Too Many Requests</title></head><body><center>TLB</center></body></html>"
 
         def _raise_502(*args, **kwargs):
             raise urllib.error.HTTPError(
                 V5.V5_GENERATE_URL, 502, "Bad Gateway", {}, io.BytesIO(html_502),
             )
 
-        with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_502):
+        def _raise_429(*args, **kwargs):
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 429, "Too Many Requests", {}, io.BytesIO(html_429),
+            )
+
+        fake_v3 = object()
+        # 502 on Kuka-T v5 -> falls back to v3/llm_utils_chat
+        with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_502), \
+             mock.patch.object(P, "_open_solo_chat_fallback", return_value=fake_v3) as fb:
+            res = P._open_solo_upstream(acc, {"model": "Kuka-T", "messages": [{"role": "user", "content": "hi"}]}, "Kuka-T")
+            self.assertIs(res, fake_v3)
+            self.assertEqual(fb.call_count, 1)
+
+        # Non-5xx (429) on Kuka-T v5 -> raises UpstreamStatus with status preserved and HTML stripped
+        with mock.patch.object(V5, "open_v5_chat", side_effect=_raise_429):
             with self.assertRaises(P.UpstreamStatus) as ctx:
                 P._open_solo_upstream(acc, {"model": "Kuka-T", "messages": [{"role": "user", "content": "hi"}]}, "Kuka-T")
         code, detail = P.trae_exc_code_detail(ctx.exception)
-        self.assertEqual(code, 502)
+        self.assertEqual(code, 429)
         self.assertNotIn("<html>", detail.lower())
-        self.assertIn("502 Bad Gateway", detail)
+        self.assertIn("429 Too Many Requests", detail)
         self.assertIn("TLB", detail)
 
     def test_solo_messages_parallel_tool_images_keep_tools_contiguous(self):
@@ -427,6 +442,51 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             if isinstance(p, dict) and p.get("type") == "image_url"
         ]
         self.assertEqual(kept_urls, [img2, img3])
+
+    def test_solo_deltas_emits_queue_notice_as_reasoning_without_polluting_content(self):
+        """v3 request_wait_in_queue surfaces as reasoning_content reminder without polluting final content."""
+        stream = FakeStream([
+            "id:1\n",
+            "event:queue_begin\n",
+            'data:{"queue_id":"q1"}\n',
+            "id:2\n",
+            "event:request_wait_in_queue\n",
+            'data:{"position":643,"message":"Too many current requests. Your queue position is 643.","queue_id":"q1"}\n',
+            "id:3\n",
+            'data:{"response":"OK","finish_reason":"stop"}\n',
+            "data:[DONE]\n",
+        ])
+        out = list(P._solo_deltas(stream))
+        reasonings = [d.get("reasoning_content", "") for d, _, _ in out if isinstance(d, dict) and d.get("reasoning_content")]
+        contents = [d.get("content", "") for d, _, _ in out if isinstance(d, dict) and d.get("content")]
+        self.assertTrue(any("643" in r for r in reasonings), f"expected queue pos 643 in {reasonings}")
+        self.assertEqual("".join(contents), "OK")
+
+    def test_sync_codex_desktop_catalog_only_if_exists_and_noop_when_unchanged(self):
+        """Auto-sync respects only_if_exists and skips disk writes when catalog content is unchanged."""
+        import tempfile
+        import trae_agents
+
+        models_v1 = [{"id": "Kuka-T", "display_name": "Kuka-T", "rate_label": "0x 免费"}]
+        models_v2 = [
+            {"id": "Kuka-T", "display_name": "Kuka-T", "rate_label": "0x 免费"},
+            {"id": "New-Model", "display_name": "New-Model", "rate_label": "0.5x"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, ".codex"), exist_ok=True)
+            # 1. only_if_exists=True must not create a new file when Codex wasn't configured yet
+            self.assertIsNone(trae_agents.sync_codex_desktop_catalog(models_v1, home=td, only_if_exists=True))
+            # 2. Initial sync creates the catalog
+            cat_path = trae_agents.sync_codex_desktop_catalog(models_v1, home=td)
+            self.assertTrue(cat_path and os.path.isfile(cat_path))
+            # 3. Unchanged models -> returns None (no redundant write)
+            self.assertIsNone(trae_agents.sync_codex_desktop_catalog(models_v1, home=td, only_if_exists=True))
+            # 4. Changed models -> updates atomically and returns path
+            updated = trae_agents.sync_codex_desktop_catalog(models_v2, home=td, only_if_exists=True)
+            self.assertEqual(updated, cat_path)
+            with open(cat_path, "r", encoding="utf-8") as fh:
+                slugs = [m["slug"] for m in json.loads(fh.read())["models"]]
+            self.assertIn("New-Model", slugs)
 
 
 if __name__ == "__main__":

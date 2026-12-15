@@ -750,6 +750,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     turn_count = getattr(v5_resp, "turn_count", 0)
 
     cur_event = ""
+    last_queue_pos = None
+    last_queue_ts = 0.0
     for raw_line in v5_resp:
         line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
         if not line:
@@ -796,6 +798,21 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
             raise upstream_error_cls(502, "v5 error %s: %s" % (code, msg))
+
+        if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
+            isinstance(obj.get("position"), int) and obj.get("queue_id")
+        ):
+            pos = obj.get("position")
+            now_ts = time.monotonic()
+            if isinstance(pos, int) and pos > 0 and (
+                last_queue_pos is None or (pos != last_queue_pos and now_ts - last_queue_ts >= 8.0)
+            ):
+                last_queue_pos = pos
+                last_queue_ts = now_ts
+                yield {
+                    "reasoning_content": "⏳ 当前模型请求量较高，已进入上游排队队列（第 %d 位），正在等待处理…\n" % pos,
+                }, None, None
+            continue
 
         if cur_event == "reasoning_delta":
             chunk = obj.get("delta")

@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.6"
+VERSION = "1.13.7"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6400,7 +6400,13 @@ def _solo_messages(payload):
                         part.get("type") in ("image_url", "image", "input_image")
                         or "image_url" in part):
                     if role == "tool":
-                        image, size = _solo_inline_image(part, "user", remaining_image_bytes)
+                        norm_part = part
+                        if part.get("type") in ("input_image", "image") or isinstance(part.get("image_url"), str):
+                            raw_u = part.get("image_url") if isinstance(part.get("image_url"), str) else (
+                                part.get("image_url", {}).get("url") if isinstance(part.get("image_url"), dict) else part.get("url")
+                            )
+                            norm_part = {"type": "image_url", "image_url": {"url": raw_u}}
+                        image, size = _solo_inline_image(norm_part, "user", remaining_image_bytes)
                         deferred_tool_images.append(image)
                         remaining_image_bytes -= size
                     else:
@@ -6677,6 +6683,17 @@ def _summarize_http_detail(detail):
     return text[:400]
 
 
+def _open_solo_chat_fallback(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
+    """Open legacy v3/llm_utils_chat fallback stream."""
+    body_bytes = prebuilt_body_bytes
+    if body_bytes is None:
+        body_bytes = json.dumps(
+            _solo_body(payload, model_key, session_key=session_key),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    return _open_solo_chat(account, body_bytes, timeout)
+
+
 def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
     """Open CN SOLO upstream via native v5/generate (primary) with automatic v3 fallback."""
     trae_accounts.ensure_personal_account(account)
@@ -6731,26 +6748,21 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     pass
             if terminal is not None:
                 raise terminal from exc
-            if model_key == "Kuka-T":
+            if model_key == "Kuka-T" and int(exc.code) < 500:
                 raise UpstreamStatus(
                     int(exc.code),
                     "v5 Kuka-T HTTP %s: %s" % (exc.code, _summarize_http_detail(detail)),
                 ) from exc
             log("solo: v5/generate HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
-                % (exc.code, model_key, detail[:160]), level="WARN", tag="chat")
+                % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
         except Exception as exc:
-            if model_key == "Kuka-T":
-                raise
             log("solo: v5/generate error on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
 
-    body_bytes = prebuilt_body_bytes
-    if body_bytes is None:
-        body_bytes = json.dumps(
-            _solo_body(payload, model_key, session_key=session_key),
-            ensure_ascii=False,
-        ).encode("utf-8")
-    return _open_solo_chat(account, body_bytes, timeout)
+    return _open_solo_chat_fallback(
+        account, payload, model_key,
+        session_key=session_key, timeout=timeout, prebuilt_body_bytes=prebuilt_body_bytes,
+    )
 
 
 def _solo_cached_tokens(event):
@@ -6792,13 +6804,38 @@ def _solo_deltas(resp):
     finish_reason = None
     usage = None
     cached_tokens = None
+    cur_event = ""
+    last_queue_pos = None
+    last_queue_ts = 0.0
     for raw_line in resp:
         line = raw_line.decode("utf-8", "replace").strip()
+        if line.startswith("event:"):
+            cur_event = line[6:].strip()
+            continue
         if line.startswith("data:") and line[5:].strip() == "[DONE]":
             finish_reason = finish_reason or "stop"
             break
         event = _solo_data_object(line)
         if event is None:
+            continue
+        is_queue_evt = (
+            (cur_event == "request_wait_in_queue" or event.get("queue_id"))
+            and isinstance(event.get("position"), int)
+            and not event.get("response")
+            and not event.get("tool_calls")
+        )
+        cur_event = ""
+        if is_queue_evt:
+            pos = event.get("position")
+            now_ts = time.monotonic()
+            if pos > 0 and (
+                last_queue_pos is None or (pos != last_queue_pos and now_ts - last_queue_ts >= 8.0)
+            ):
+                last_queue_pos = pos
+                last_queue_ts = now_ts
+                yield {
+                    "reasoning_content": "⏳ 当前模型请求量较高，已进入上游排队队列（第 %d 位），正在等待处理…\n" % pos,
+                }, None, None
             continue
         terminal = _terminal_provider_from_payload(event)
         if terminal is not None:
@@ -13387,6 +13424,73 @@ def acc_realm(account):
     return account.realm if account else CURRENT_REALM
 
 
+class _CatalogAutoSyncWatcher(object):
+    """Zero-network background watcher syncing local Trae state.vscdb -> Codex catalog."""
+
+    def __init__(self, interval=60.0):
+        self._interval = max(10.0, float(interval))
+        self._stop_evt = threading.Event()
+        self._thread = None
+        self._last_mtimes = {}
+
+    def _sync_once(self, force_codex=False):
+        changed = False
+        try:
+            import _refresh_catalog as _rc
+            _rc.register_realm_paths()
+            for realm in ("cn", "intl"):
+                db_path = _rc.state_db(realm)
+                if not db_path or not os.path.isfile(db_path):
+                    continue
+                try:
+                    mtime = os.path.getmtime(db_path)
+                except OSError:
+                    continue
+                prev = self._last_mtimes.get(realm)
+                if prev is None or mtime != prev:
+                    self._last_mtimes[realm] = mtime
+                    if prev is not None:
+                        _rc.refresh_from_db(realm, write=True)
+                        changed = True
+        except Exception:
+            pass
+        if changed:
+            if hasattr(trae_catalog, "reload"):
+                try:
+                    trae_catalog.reload()
+                except Exception:
+                    pass
+            _sync_dynamic_solo_models()
+        if changed or force_codex:
+            try:
+                req_r = trae_realm(CURRENT_REALM)
+                models = [model_entry(mid, meta, realm=req_r) for mid, meta in fetch_models(realm=req_r)]
+                synced = trae_agents.sync_codex_desktop_catalog(models, only_if_exists=True)
+                if synced:
+                    log("catalog-autosync: updated Codex model catalog (%d models) -> %s"
+                        % (len(models), synced), tag="models")
+            except Exception:
+                pass
+
+    def _loop(self):
+        self._sync_once(force_codex=True)
+        while not self._stop_evt.wait(self._interval):
+            self._sync_once(force_codex=False)
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._thread = threading.Thread(target=self._loop, name="catalog-autosync", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop_evt.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+
 def main():
     global POOL, ACCOUNTS_DIR, API_KEY, SYSTEM_PROMPT, USAGE_DIR, USAGE_LOG, \
         USAGE_SUMMARY, SCHEDULER
@@ -13626,12 +13730,18 @@ def main():
     # 进程生命周期内保持 handler 引用：SetConsoleCtrlHandler 存的是裸指针，
     # 回调被 GC 会在关窗时崩溃。
     _ctrl_handler = install_console_close_handler()
+    _catalog_watcher = _CatalogAutoSyncWatcher()
+    _catalog_watcher.start()
     try:
         server.serve_forever()
         log("HTTP server loop stopped")
     except KeyboardInterrupt:
         log("stopping gateway: Ctrl+C / KeyboardInterrupt")
     finally:
+        try:
+            _catalog_watcher.stop()
+        except Exception:
+            pass
         try:
             server.server_close()
         except Exception:
