@@ -31,8 +31,11 @@ def _remain(acc, model):
 
 
 def _acct(td):
-    return A.Account({"uid": "u-empty", "token": "t", "realm": "cn"},
-                     path=os.path.join(td, "u-empty.json"))
+    return A.Account(
+        {"uid": "u-empty", "token": "t", "realm": "cn"},
+        path=os.path.join(td, "u-empty.json"),
+        directory=td,
+    )
 
 
 class EmptyContentCooldownTests(unittest.TestCase):
@@ -112,6 +115,16 @@ class EmptyContentCooldownTests(unittest.TestCase):
             list(V.iter_v3_agent_deltas(_Resp(lines), upstream_error_cls=P.UpstreamStatus))
         self.assertIn("returned empty content", cm.exception.detail)
         self.assertIn("task_created", cm.exception.detail)
+
+
+    def test_account_with_path_only_never_leaks_to_real_accounts_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "u-path-only.json")
+            acc = A.Account({"uid": "u-path-only", "token": "t", "realm": "cn"}, path=p)
+            acc.note_error("test transient", code=502, model=self.MODEL, cooldown=3)
+            self.assertTrue(os.path.exists(p))
+            leaked = os.path.join(A.accounts_dir(), "u-path-only.json")
+            self.assertFalse(os.path.exists(leaked))
 
 
 if __name__ == "__main__":

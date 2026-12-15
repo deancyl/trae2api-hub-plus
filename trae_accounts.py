@@ -1097,7 +1097,11 @@ class Account(object):
         self._lock = threading.RLock()
 
         self.path = path
-        self.directory = directory
+        self.directory = (
+            directory
+            if directory is not None
+            else (os.path.dirname(os.path.abspath(str(path))) if path else None)
+        )
 
     # -- 持久化 ----------------------------------------------------------
     def to_dict(self):
