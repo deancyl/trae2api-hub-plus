@@ -306,9 +306,26 @@ def _split_system_and_turns(messages):
     return "\n\n".join(sys_parts), turns
 
 
-def _format_history_bootstrap(turns):
-    """Compress prior turns into a concise transcript block for stateless recovery."""
+def _first_user_preview(turns, max_chars=240):
+    """Extract the root user task/goal preview for billing display & context anchoring."""
+    for msg in turns or []:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role") or "").strip().lower() == "user":
+            txt = _extract_text_content(msg.get("content")).strip()
+            if txt:
+                one_line = " ".join(txt.split())
+                return one_line[:max_chars]
+    return ""
+
+
+def _format_history_bootstrap(turns, max_chars=60000):
+    """Compress prior turns into a concise transcript block for stateless recovery.
+
+    Always preserves the root user goal at the top when truncating long threads.
+    """
     lines = []
+    first_user_line = ""
     for msg in turns:
         role = str(msg.get("role") or "user").strip().lower()
         if role == "assistant":
@@ -330,10 +347,17 @@ def _format_history_bootstrap(turns):
         else:
             txt = _extract_text_content(msg.get("content")).strip()
             if txt:
-                lines.append("User: " + txt)
+                u_line = "User: " + txt
+                if not first_user_line:
+                    first_user_line = u_line[:3000]
+                lines.append(u_line)
     joined = "\n\n".join(lines)
-    if len(joined) > 60000:
-        joined = "...(earlier history truncated)...\n\n" + joined[-60000:]
+    if len(joined) > max_chars:
+        if first_user_line and max_chars > 4000:
+            tail_budget = max_chars - len(first_user_line) - 80
+            joined = first_user_line + "\n\n...(earlier middle history truncated)...\n\n" + joined[-tail_budget:]
+        else:
+            joined = "...(earlier history truncated)...\n\n" + joined[-max_chars:]
     return joined
 
 
@@ -1133,7 +1157,8 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     ide_ver = str(ide_version or "3.4.36").strip()
     dev_id = str(device_id or "").strip()
 
-    def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None):
+    def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None):
+        msg_preview = str(billing_title or user_txt).strip() or "Continue."
         body = {
             "conversation_id": conv_id,
             "session_id": conv_id,
@@ -1148,7 +1173,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "enable_decouple_model_extra_config": True,
             "user_input": {
                 "id": str(uuid.uuid4()),
-                "messages": [{"type": "text", "text_content": user_txt}],
+                "messages": [{"type": "text", "text_content": msg_preview}],
             },
             "render_context": {
                 "variables": json.dumps({"user_input": user_txt}, ensure_ascii=False),
@@ -1214,25 +1239,43 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "rule_type": "always_apply",
         })
 
+    billing_title = None
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
     elif last_role == "user":
-        prior = _format_history_bootstrap(turns[:-1])
+        prior = _format_history_bootstrap(turns[:-1], max_chars=48000)
         if prior:
             raw_rules.append({
                 "file_path": "CONVERSATION_HISTORY.md",
                 "content": "Prior conversation context (continue seamlessly from here):\n\n" + prior,
                 "rule_type": "always_apply",
             })
-        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+        latest_user = _extract_text_content(turns[-1].get("content")) or "Continue."
+        billing_title = latest_user[:240]
+        if prior:
+            inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=24000)
+            user_txt = (
+                "## Prior Conversation Context\n\n"
+                + inline_ctx
+                + "\n\n## Current User Request\n\n"
+                + latest_user
+            )
+        else:
+            user_txt = latest_user
     else:
-        prior = _format_history_bootstrap(turns)
+        prior = _format_history_bootstrap(turns, max_chars=48000)
         raw_rules.append({
             "file_path": "CONVERSATION_HISTORY.md",
             "content": "Prior conversation and latest tool outputs:\n\n" + prior,
             "rule_type": "always_apply",
         })
-        user_txt = "Continue based on the latest tool outputs above."
+        inline_ctx = _format_history_bootstrap(turns, max_chars=28000)
+        billing_title = _first_user_preview(turns, max_chars=240) or "Continue task"
+        user_txt = (
+            "## Prior Conversation & Latest Tool Outputs\n\n"
+            + inline_ctx
+            + "\n\nContinue the task above based on the latest tool outputs."
+        )
 
     if agent_type == "solo_agent_remote" and caps is not None:
         raw_rules.append({
@@ -1241,7 +1284,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "rule_type": "always_apply",
         })
 
-    body = _base_body(conv_id, user_txt, raw_rules=raw_rules)
+    body = _base_body(conv_id, user_txt, raw_rules=raw_rules, billing_title=billing_title)
     return body, new_state, full_to_orig, {"mode": "fresh", "turn_count": len(turns)}
 
 

@@ -1,3 +1,17 @@
+## [1.13.15] - 2026-12-15
+
+### 修复与增强
+
+- **修复超长会话在 `v3/create_agent_task` 工具续传时丢失原始任务目标与最新工具输出（导致模型回复「没有看到可继续的具体任务」）**：
+  - 根因：超长会话（如 10 小时开发线程）下，`_format_history_bootstrap()` 此前仅做尾部切片 `joined[-60000:]` 会裁掉第一条原始任务目标；且 `v3/create_agent_task` 仅把历史放在 `raw_rules` 中，而 `render_context.variables.user_input` 仅传 `"Continue based on the latest tool outputs above."`，当服务端对超长 `raw_rules` 做截断/降权时，模型会看不到前文任务与工具输出。
+  - 修复：
+    - `_format_history_bootstrap()` 改为 **首尾锚定截断**（始终保留根任务首条用户目标 + 最新上下文/工具输出，仅裁减中段冗余）；
+    - `build_v3_agent_request()` 将精简后的根任务 + 近期对话与最新工具输出直接内联进 `render_context.variables["user_input"]`，同时 `user_input.messages[0].text_content` 保持干净的真实任务标题供 Trae CN 消耗明细展示。
+
+### 验证
+
+- `test_v5_client`（30/30 OK，新增 `test_v3_agent_long_thread_preserves_root_goal_and_inlines_tool_outputs`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.14] - 2026-12-15
 
 ### 修复

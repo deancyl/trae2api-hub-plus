@@ -854,6 +854,33 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIn("4031", ctx.exception.detail)
         self.assertIn("额度", ctx.exception.detail)
 
+    def test_v3_agent_long_thread_preserves_root_goal_and_inlines_tool_outputs(self):
+        """Long tool-continuation threads must preserve the root user goal + latest tool output
+        directly inside render_context.variables['user_input'], while keeping billing title clean."""
+        big_middle = "x" * 70000
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "ROOT_TASK: Build Running with Rifle 3D remake in Godot"},
+                {"role": "assistant", "content": big_middle},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c_last", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"git status"}'}},
+                ]},
+                {"role": "tool", "tool_call_id": "c_last", "content": "LATEST_TOOL_RESULT_XYZ: world3d.gd modified"},
+            ],
+        }
+        body, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "DeepSeek-V4.1-Flash", session_key="rwr-long", store=self.store,
+        )
+        rc_vars = json.loads(body["render_context"]["variables"])
+        ui_prompt = rc_vars["user_input"]
+        self.assertIn("ROOT_TASK: Build Running with Rifle 3D remake in Godot", ui_prompt)
+        self.assertIn("LATEST_TOOL_RESULT_XYZ: world3d.gd modified", ui_prompt)
+        # Billing preview in user_input.messages[0] should show real task title, not generic placeholder
+        billing_preview = body["user_input"]["messages"][0]["text_content"]
+        self.assertIn("ROOT_TASK", billing_preview)
+        self.assertLessEqual(len(billing_preview), 300)
+
 
 if __name__ == "__main__":
     unittest.main()
