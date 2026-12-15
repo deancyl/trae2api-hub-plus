@@ -1,3 +1,18 @@
+## [1.13.22] - 2026-12-15
+
+### 根治大写入命令截断误判 + 支持 Max 更大上下文模型默认显式开启
+
+- **彻底修复历史参数 `arg_cap=2000` 静默截断导致的 30 万字/7 分钟思考死循环**（`trae_v5_client.py`）：
+  - 排查真实长会话发现：模型在执行 5KB~8KB 写文件 `exec_command` 并成功后，旧版 `_format_single_turn_stable()` 在历史转录中将 `tool_call.arguments` 静默硬截断于 `2,000` 字符且无任何说明，导致下一轮模型误判自己的写文件命令中途被截断，进而陷入 300K 字符 / 7 分 47 秒的自我纠错与重写推演；
+  - 将 `arg_cap` 提升至 `6,000` 字符（保持前缀确定性、不破坏 KV-Cache），并在超限时追加明确提示 `...[arguments abbreviated in transcript (6000/N chars shown); full command was already sent and executed — rely on Tool() exit code/output below, do NOT assume it was truncated]...`。
+- **支持 `max_mode: true` 的模型默认显式开启 Trae 官方 Max 更大上下文模式**（`trae_v5_client.py`、`trae_proxy.py`）：
+  - 实网探测确认 Trae CN `v3/create_agent_task` 传入 `mode_type: 2` 即切换至官方 `__max`（1M 上下文）路由，且商业 KV-Cache 同样稳定命中 **97.8%**；
+  - `_open_solo_upstream()` 按目录元数据 `catalog_meta.get("max_mode")` 自动为支持的 22 个模型开启 `use_max_mode=True`（可通过环境变量 `TRAE_V3_MAX_MODE=0` 随时关闭），同时将 Max 模型默认 Epoch 上下文预算由 `52KB` 扩展至 `120KB`（支持约 30~40 轮纯追加高缓存对话）；不支持 Max 的模型（如 `Seed-Code`、`Seed-2.1-Turbo`）自动不下发 `mode_type`。
+
+### 验证
+
+- `test_v5_client`（42/42 OK）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.21] - 2026-12-15
 
 ### 账单归组、项目标题净化与首轮→次轮 100% 缓存前缀对齐

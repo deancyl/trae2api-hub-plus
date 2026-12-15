@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.21"
+VERSION = "1.13.22"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6859,6 +6859,8 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
 
         # 2. Secondary (official Trae CN Desktop 3.4.36 agent endpoint): /api/agent/v3/create_agent_task
         #    Preserves real task/project titles & exact model names in billing details + MCP tools.
+        _v3_meta = catalog_meta_for(model_key or display_name, "cn") or {}
+        _v3_use_max = bool(_v3_meta.get("max_mode"))
         try:
             return trae_v5_client.open_v3_agent_chat(
                 account,
@@ -6869,6 +6871,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 timeout=timeout,
                 client_meta=client_meta,
                 remote_agent_models=SOLO_AGENT_ONLY,
+                use_max_mode=_v3_use_max,
             )
         except urllib.error.HTTPError as exc:
             detail = ""

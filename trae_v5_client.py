@@ -315,14 +315,24 @@ _EFFORT_CANONICAL = {
 }
 
 
-def v3_context_max_chars():
-    """Prefix-stable epoch ceiling for v3/create_agent_task (~52KB default; rebases to ~45%
-    only when exceeded so ~90% of turns strictly append and hit Trae's commercial KV-cache)."""
+def v3_max_mode_enabled():
+    """Whether to enable Trae CN Max context mode (mode_type=2 -> __max) for models that support it."""
+    raw = str(os.environ.get("TRAE_V3_MAX_MODE") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def v3_context_max_chars(use_max_mode=False):
+    """Prefix-stable epoch ceiling for v3/create_agent_task (~52KB standard, ~120KB in Max mode;
+    rebases to ~45% only when exceeded so ~90% of turns strictly append and hit commercial KV-cache)."""
+    default_val = 120000 if (use_max_mode and v3_max_mode_enabled()) else 52000
+    raw = str(os.environ.get("TRAE_V3_CONTEXT_MAX_CHARS") or "").strip()
+    if not raw:
+        return default_val
     try:
-        val = int(str(os.environ.get("TRAE_V3_CONTEXT_MAX_CHARS") or "52000").strip())
-        return max(16000, min(val, 200000))
+        val = int(raw)
+        return max(16000, min(val, 400000))
     except (TypeError, ValueError):
-        return 52000
+        return default_val
 
 
 _V3_EPOCH_LOCK = threading.Lock()
@@ -400,7 +410,7 @@ def _set_v3_epoch_anchor(cache_key, idx):
             _V3_EPOCH_ANCHORS.popitem(last=False)
 
 
-def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=2000):
+def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=6000):
     """Deterministically format one turn (never varies with total_turns -> KV-cache prefix stable)."""
     parts = []
     role = str(msg.get("role") or "user").strip().lower()
@@ -415,8 +425,14 @@ def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=2000):
                 continue
             fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
             tc_name = fn.get("name") or tc.get("name") or "tool"
-            tc_args = fn.get("arguments") or "{}"
-            parts.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", str(tc_args)[:arg_cap]))
+            tc_args_str = str(fn.get("arguments") or "{}")
+            if len(tc_args_str) > arg_cap:
+                tc_args_str = (
+                    tc_args_str[:arg_cap]
+                    + "\n...[arguments abbreviated in transcript (%d/%d chars shown); full command was already sent and executed — rely on Tool() exit code/output below, do NOT assume it was truncated]..."
+                    % (arg_cap, len(tc_args_str))
+                )
+            parts.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", tc_args_str))
     elif role == "tool":
         tc_id = msg.get("tool_call_id") or ""
         txt = _extract_text_content(msg.get("content")).strip()
@@ -1437,7 +1453,8 @@ def build_v3_agent_headers(account, client_meta=None):
 
 def build_v3_agent_request(account, payload, model_key, display_name=None, session_key=None,
                            store=None, force_fresh=False, agent_type_override=None,
-                           remote_agent_models=None, device_id=None, ide_version=None):
+                           remote_agent_models=None, device_id=None, ide_version=None,
+                           use_max_mode=False):
     """Build a /api/agent/v3/create_agent_task JSON body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -1460,6 +1477,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     dev_id = str(device_id or "").strip()
 
     effort_val = extract_normalized_effort(payload)
+    max_mode_active = bool(use_max_mode) and v3_max_mode_enabled()
 
     def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None):
         msg_preview = str(billing_title or user_txt).strip() or "Continue."
@@ -1483,6 +1501,8 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
                 "variables": json.dumps({"user_input": user_txt}, ensure_ascii=False),
             },
         }
+        if max_mode_active:
+            body["mode_type"] = 2
         if effort_val:
             body["reasoning_effort"] = effort_val
             body["reasoning_effort_level"] = effort_val
@@ -1542,7 +1562,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "rule_type": "always_apply",
         })
 
-    v3_budget = v3_context_max_chars()
+    v3_budget = v3_context_max_chars(use_max_mode=max_mode_active)
     root_title = _first_user_preview(turns, max_chars=240) or "Continue task"
     if group_slot == 1:
         billing_title = root_title
@@ -1608,7 +1628,8 @@ class V3AgentStreamResponse:
 
 
 def open_v3_agent_chat(account, payload, model_key, display_name=None, session_key=None,
-                       timeout=180, client_meta=None, store=None, remote_agent_models=None):
+                       timeout=180, client_meta=None, store=None, remote_agent_models=None,
+                       use_max_mode=False):
     """Open a streaming POST /api/agent/v3/create_agent_task request.
 
     Includes automatic stale-history recovery and HTTP 400 agent_type flip + cache.
@@ -1623,6 +1644,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
         display_name=display_name, session_key=session_key, store=used_store,
         remote_agent_models=remote_agent_models,
         device_id=dev_id, ide_version=ide_ver,
+        use_max_mode=use_max_mode,
     )
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
@@ -1644,6 +1666,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 remote_agent_models=remote_agent_models,
                 device_id=headers.get("X-Device-Id") or "",
                 ide_version=headers.get("X-Ide-Version") or "3.4.36",
+                use_max_mode=use_max_mode,
             )
             req = urllib.request.Request(
                 V3_AGENT_CREATE_URL,
@@ -1668,6 +1691,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 remote_agent_models=remote_agent_models,
                 device_id=headers2.get("X-Device-Id") or "",
                 ide_version=headers2.get("X-Ide-Version") or "3.4.36",
+                use_max_mode=False,
             )
             req2 = urllib.request.Request(
                 V3_AGENT_CREATE_URL,

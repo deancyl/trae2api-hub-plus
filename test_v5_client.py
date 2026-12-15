@@ -1176,6 +1176,56 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         )
         self.assertEqual(b1["user_input"]["messages"][0]["text_content"], "Create a Three.js ocean shader")
 
+    def test_v3_agent_large_tool_args_retains_6k_and_marks_transcript_abbreviation(self):
+        """Large write commands (e.g. 5.5KB-9KB PowerShell/patch) must not be silently truncated at 2000 chars:
+        <=6000 chars are preserved intact, and >6000 chars include an explicit transcript-only notice."""
+        cmd_5k = "echo '" + ("A" * 5200) + "END_5K'"
+        cmd_9k = "echo '" + ("B" * 8800) + "END_9K'"
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "Write game files"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c5", "type": "function", "function": {"name": "exec_command", "arguments": json.dumps({"cmd": cmd_5k})}},
+                ]},
+                {"role": "tool", "tool_call_id": "c5", "content": "Exit code 0"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c9", "type": "function", "function": {"name": "exec_command", "arguments": json.dumps({"cmd": cmd_9k})}},
+                ]},
+                {"role": "tool", "tool_call_id": "c9", "content": "Exit code 0"},
+            ],
+        }
+        body, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "deepseek-v4.1-flash", session_key="arg-cap-test", store=self.store,
+        )
+        ui = json.loads(body["render_context"]["variables"])["user_input"]
+        self.assertIn("END_5K", ui, "5.2KB tool argument must not be truncated")
+        self.assertIn("arguments abbreviated in transcript", ui, ">6KB tool argument must include explicit notice")
+        self.assertIn("already sent and executed", ui)
+
+    def test_v3_agent_max_mode_sets_mode_type_2_and_scales_epoch_budget(self):
+        """Models supporting Trae Max mode (use_max_mode=True) set mode_type=2 (official __max route)
+        and expand default epoch budget above 52KB; non-Max models omit mode_type."""
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "Build 3D scene"},
+                {"role": "assistant", "content": "x" * 7000},
+                {"role": "tool", "tool_call_id": "c1", "content": "y" * 7000},
+            ],
+        }
+        b_max, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "deepseek-v4.1-flash", session_key="max-mode-on",
+            store=self.store, use_max_mode=True,
+        )
+        self.assertEqual(b_max.get("mode_type"), 2)
+
+        b_std, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "seed-code", session_key="max-mode-off",
+            store=self.store, use_max_mode=False,
+        )
+        self.assertNotIn("mode_type", b_std)
+
 
 if __name__ == "__main__":
     unittest.main()
