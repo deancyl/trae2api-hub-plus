@@ -41,7 +41,7 @@ from functools import partial
 import re
 import json
 import os
-MAX_PAYLOAD_BYTES = int(os.environ.get("TRAE_MAX_PAYLOAD_BYTES", 50 * 1024 * 1024))  # 50MB limit
+MAX_PAYLOAD_BYTES = int(os.environ.get("TRAE_MAX_PAYLOAD_BYTES", 256 * 1024 * 1024))  # 256MB limit for long multimodal Codex threads
 import ipaddress
 import socket
 import ssl
@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.11"
+VERSION = "1.13.12"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -11456,13 +11456,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_payload(self, max_bytes=MAX_PAYLOAD_BYTES, allow_list=False):
+    def _read_payload(self, max_bytes=None, allow_list=False):
         """Parse the request body into a dict (or a list when allow_list)."""
+        limit = MAX_PAYLOAD_BYTES if max_bytes is None else max_bytes
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except Exception:
             length = 0
-        if length > max_bytes:
+        if length > limit:
             raise BodyTooLarge(length)
         if length < 0:
             raise BadJSON()

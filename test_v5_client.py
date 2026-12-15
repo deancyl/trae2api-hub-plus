@@ -657,6 +657,22 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
                 P._open_solo_upstream(self.acc, payload, "minimax-m4")
         self.assertEqual(ctx.exception.status, 502)
 
+    def test_large_codex_payload_limit_above_50mb_and_dynamic_bound(self):
+        """Default MAX_PAYLOAD_BYTES must accommodate >50MB Codex multi-screenshot threads (e.g. 56MB),
+        and _read_payload must respect dynamic MAX_PAYLOAD_BYTES at call time."""
+        import io
+        self.assertGreaterEqual(P.MAX_PAYLOAD_BYTES, 256 * 1024 * 1024)
+
+        h = P.Handler.__new__(P.Handler)
+        body = b'{"model":"MiniMax-M4","input":[]}'
+        h.headers = {"Content-Length": str(len(body))}
+        h.rfile = io.BytesIO(body)
+        # Dynamic override smaller than body must raise BodyTooLarge even without passing max_bytes
+        with mock.patch.object(P, "MAX_PAYLOAD_BYTES", 10):
+            with self.assertRaises(P.BodyTooLarge) as ctx:
+                h._read_payload()
+        self.assertEqual(ctx.exception.length, len(body))
+
 
 if __name__ == "__main__":
     unittest.main()

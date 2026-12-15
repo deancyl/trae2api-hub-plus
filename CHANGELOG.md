@@ -1,3 +1,15 @@
+## [1.13.12] - 2026-12-15
+
+### 修复
+
+- **修复长周期多图 Codex 会话触发 `413 Payload Too Large (56216868 bytes > 52428800 limit)`**：
+  - 根因：长时间视觉校验会话（如 Three.js 场景渲染连续 3+ 小时、`view_image` 累计 30+ 张截图）在 Codex Desktop 侧会将全量历史 base64 图片随每次 `/v1/responses` 请求一同发往本机网关，原始 JSON 体积突破 `50MB`（52,428,800 字节），导致请求在 `_read_payload()` 入口即被 `413` 拦截，来不及进入 `responses_to_chat()` 中的 `_prune_historical_inline_images()` 自动裁剪流程。
+  - 修复：将 `trae_proxy.py` 默认 `MAX_PAYLOAD_BYTES` 由 `50MB` 提升至 `256MB`（仍支持 `TRAE_MAX_PAYLOAD_BYTES` 环境变量覆写），并将 `_read_payload()` 的上限参数改为调用期动态读取 `MAX_PAYLOAD_BYTES`，确保超长多图会话先顺利入站再经 `_prune_historical_inline_images()` 自动压缩至上游 10MB 预算内转发。
+
+### 验证
+
+- `test_v5_client`（23/23 OK，新增 `test_large_codex_payload_limit_above_50mb_and_dynamic_bound`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.11] - 2026-12-15
 
 ### 修复与增强
