@@ -316,13 +316,123 @@ _EFFORT_CANONICAL = {
 
 
 def v3_context_max_chars():
-    """Lean default inline context budget for v3/create_agent_task (~52KB -> ~32K tokens)
-    to prevent 76K-token uncached credit burn while keeping root goal + full recent reads."""
+    """Prefix-stable epoch ceiling for v3/create_agent_task (~52KB default; rebases to ~45%
+    only when exceeded so ~90% of turns strictly append and hit Trae's commercial KV-cache)."""
     try:
         val = int(str(os.environ.get("TRAE_V3_CONTEXT_MAX_CHARS") or "52000").strip())
         return max(16000, min(val, 200000))
     except (TypeError, ValueError):
         return 52000
+
+
+_V3_EPOCH_LOCK = threading.Lock()
+_V3_EPOCH_ANCHORS = OrderedDict()  # cache_key -> anchor_turn_idx
+
+
+def _get_v3_epoch_anchor(cache_key):
+    if not cache_key:
+        return 0
+    with _V3_EPOCH_LOCK:
+        val = _V3_EPOCH_ANCHORS.get(cache_key, 0)
+        if cache_key in _V3_EPOCH_ANCHORS:
+            _V3_EPOCH_ANCHORS.move_to_end(cache_key)
+        return val
+
+
+def _set_v3_epoch_anchor(cache_key, idx):
+    if not cache_key:
+        return
+    with _V3_EPOCH_LOCK:
+        _V3_EPOCH_ANCHORS[cache_key] = max(0, int(idx))
+        _V3_EPOCH_ANCHORS.move_to_end(cache_key)
+        while len(_V3_EPOCH_ANCHORS) > 512:
+            _V3_EPOCH_ANCHORS.popitem(last=False)
+
+
+def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=2000):
+    """Deterministically format one turn (never varies with total_turns -> KV-cache prefix stable)."""
+    parts = []
+    role = str(msg.get("role") or "user").strip().lower()
+    if role == "assistant":
+        txt = _extract_text_content(msg.get("content")).strip()
+        if txt:
+            if len(txt) > tool_cap:
+                txt = txt[:tool_cap] + "\n...(assistant text truncated)..."
+            parts.append("Assistant: " + txt)
+        for tc in (msg.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            tc_name = fn.get("name") or tc.get("name") or "tool"
+            tc_args = fn.get("arguments") or "{}"
+            parts.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", str(tc_args)[:arg_cap]))
+    elif role == "tool":
+        tc_id = msg.get("tool_call_id") or ""
+        txt = _extract_text_content(msg.get("content")).strip()
+        if len(txt) > tool_cap:
+            txt = txt[:tool_cap] + "\n...(tool output truncated)..."
+        parts.append("Tool(%s): %s" % (tc_id, txt))
+    else:
+        txt = _extract_text_content(msg.get("content")).strip()
+        if txt:
+            if len(txt) > tool_cap:
+                txt = txt[:tool_cap] + "\n...(user text truncated)..."
+            parts.append("User: " + txt)
+    return "\n\n".join(parts)
+
+
+def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
+    """Append-only epoch-anchored history formatter for maximum Trae CN commercial KV-cache hits.
+
+    Within an epoch (until total length exceeds max_chars), earlier turns are NEVER mutated or
+    dropped — each new turn strictly appends to the tail so the prompt prefix stays byte-for-byte
+    identical across turns (~95-99% cache_read_token hit rate -> ~10-17x lower credit cost).
+    Only when max_chars is exceeded does the anchor jump forward once to ~45% of max_chars.
+    """
+    if not turns:
+        return ""
+    formatted = [_format_single_turn_stable(m, tool_cap=tool_cap) for m in turns]
+    first_user_line = ""
+    for idx, m in enumerate(turns):
+        if str(m.get("role") or "").strip().lower() == "user" and formatted[idx]:
+            first_user_line = formatted[idx][:3000]
+            break
+
+    anchor = _get_v3_epoch_anchor(cache_key)
+    if anchor < 0 or anchor >= len(turns):
+        anchor = 0
+
+    def _assemble(start_idx):
+        body_parts = [s for s in formatted[start_idx:] if s]
+        body = "\n\n".join(body_parts)
+        if start_idx > 0 and first_user_line:
+            return first_user_line + "\n\n...(earlier history compacted)...\n\n" + body
+        return body
+
+    result = _assemble(anchor)
+    if len(result) > max_chars:
+        target = max(8000, int(max_chars * 0.45))
+        # Jump anchor forward so remaining tail fits within target (leaving ~55% append-only runway)
+        new_anchor = len(turns) - 1
+        acc = len(formatted[new_anchor])
+        while new_anchor > 0:
+            prev_len = len(formatted[new_anchor - 1]) + 2
+            if acc + prev_len + len(first_user_line) + 60 > target:
+                break
+            new_anchor -= 1
+            acc += prev_len
+        anchor = new_anchor
+        _set_v3_epoch_anchor(cache_key, anchor)
+        result = _assemble(anchor)
+        if len(result) > max_chars:
+            if first_user_line and max_chars > 4000:
+                tail_budget = max_chars - len(first_user_line) - 80
+                result = first_user_line + "\n\n...(earlier history compacted)...\n\n" + result[-tail_budget:]
+            else:
+                result = result[-max_chars:]
+    else:
+        _set_v3_epoch_anchor(cache_key, anchor)
+    return result
 
 
 def extract_normalized_effort(payload):
@@ -1325,7 +1435,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
     elif last_role == "user":
-        inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=v3_budget, recent_tool_max=10000, recent_window=8)
+        inline_ctx = _format_history_epoch(turns[:-1], cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
         latest_user = _extract_text_content(turns[-1].get("content")) or "Continue."
         billing_title = latest_user[:240]
         if inline_ctx:
@@ -1338,7 +1448,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         else:
             user_txt = latest_user
     else:
-        inline_ctx = _format_history_bootstrap(turns, max_chars=v3_budget, recent_tool_max=10000, recent_window=8)
+        inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
         billing_title = _first_user_preview(turns, max_chars=240) or "Continue task"
         user_txt = (
             "## Prior Conversation & Latest Tool Outputs\n\n"

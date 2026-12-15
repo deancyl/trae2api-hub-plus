@@ -1099,6 +1099,39 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIn("RECENT_END_OK", ui_prompt)
         self.assertLessEqual(len(ui_prompt), 56000)
 
+    def test_v3_agent_prefix_stable_append_only_epoch_for_kv_cache(self):
+        """Consecutive tool turns within the same epoch MUST produce byte-for-byte identical prefixes
+        in render_context.variables['user_input'] so Trae CN commercial KV-cache hits ~99%."""
+        turns = [
+            {"role": "user", "content": "ROOT_CACHE_GOAL: optimize rwr-3d"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"cat a.gd"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "A" * 4000},
+        ]
+        # Build Turn 1, then append Turn 2..11 (crossing old recent_window=8!)
+        prompts = []
+        for step in range(1, 12):
+            if step > 1:
+                turns.append({"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"c{step}", "type": "function", "function": {"name": "exec_command", "arguments": f'{{"cmd":"step {step}"}}'}},
+                ]})
+                turns.append({"role": "tool", "tool_call_id": f"c{step}", "content": f"OUT_{step}_" + ("B" * 1200)})
+            payload = {"model": "DeepSeek-V4.1-Flash", "messages": list(turns)}
+            body, _, _, _ = V5.build_v3_agent_request(
+                self.acc, payload, "deepseek-v4.1-flash", session_key="kv-cache-epoch-sess", store=self.store,
+            )
+            ui = json.loads(body["render_context"]["variables"])["user_input"]
+            # Strip the fixed trailing footer line to compare the transcript prefix
+            prefix_body = ui.rsplit("\n\nContinue directly", 1)[0]
+            prompts.append(prefix_body)
+        # Every single turn within the epoch must start with the EXACT previous turn's transcript!
+        for i in range(1, len(prompts)):
+            self.assertTrue(
+                prompts[i].startswith(prompts[i - 1]),
+                f"Turn {i+1} broke KV-cache prefix stability vs Turn {i}!",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

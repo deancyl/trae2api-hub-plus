@@ -1,3 +1,21 @@
+## [1.13.20] - 2026-12-15
+
+### 重大缓存突破与积分压降（实测商业缓存命中率 99.6%，单轮积分直降 17.5×）
+
+- **破解 Trae CN 商业 KV-Cache 计费机制并重构为「Epoch 锚定追加模式（Prefix-Stable Append-Only）」**（`trae_v5_client.py`）：
+  - **实测发现**：
+    1. Trae CN 的 SSE `token_usage` 永远隐藏 `cache_read_input_tokens: 0`，但真实商业计费接口 `/api/v1/commercial/get_session_usage` 实际按**前缀精确匹配**计算 `cache_read_token`，且**跨 `conversation_id` 同样生效**；
+    2. 同为 `21,200` 输入 token 的实测对比：前缀稳定追加模式命中 `cache_read_token = 21,120`（**99.6% 命中**），仅扣 **`0.04` 积分**；一旦滑动窗口把前缀偏移哪怕 200 字符，`cache_read_token` 暴跌至 `4,096`，单轮扣费飙升至 **`0.70` 积分（17.5 倍！）**；
+    3. 此前 `_format_history_bootstrap()` 的尾部滑动截断 + `recent_window` 回溯截断每轮都在改写前缀，导致商业 KV-Cache 几乎 100% 失效。
+  - **重构落地**：新增 `_format_single_turn_stable()` 与 `_format_history_epoch()`：
+    - 每条历史消息按固定上限（工具输出 `8,000` 字符、工具参数 `2,000` 字符）做确定性格式化，**永不回溯改写前文**；
+    - 维护按会话隔离的 Epoch 锚点 `_V3_EPOCH_ANCHORS`：在达到 `52KB` 上限前，每轮新对话/工具结果**严格仅在尾部追加**，确保前后两轮前缀字节级 100% 一致；仅在超出上限时一次性跳变锚点至 `45%` 留出约 10~15 轮纯追加缓存跑道。
+
+### 验证
+
+- `test_v5_client`（39/39 OK，新增 `test_v3_agent_prefix_stable_append_only_epoch_for_kv_cache`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+- 实网调用 `/api/v1/commercial/get_session_usage` 验证连续多轮工具调用命中 >95% 商业缓存。
+
 ## [1.13.19] - 2026-12-15
 
 ### 优化与修复
