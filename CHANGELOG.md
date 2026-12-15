@@ -1,3 +1,17 @@
+## [1.13.6] - 2026-12-15
+
+### 修复
+
+- **修复并行 `view_image` 工具调用触发 `invalid params, tool call result does not follow tool call (2013)`**：
+  - `trae_proxy.py` 的 `_solo_messages()` 改为按**连续 `role == "tool"` 批次聚合** `pending_tool_images`，直到遇到下一个非 `tool` 消息（若为 `user` 则合并前置，避免连续 `user` 消息）或消息末尾再统一刷出，彻底保证 `assistant(tool_calls) -> tool -> tool -> ...` 严格相邻，不再在多张并行 `view_image` 之间插入 `user` 消息打断工具序列。
+- **修复长会话累计图片超 10MB 触发 `SOLO image size limit exceeded (request total)` 导致会话永久卡死**：
+  - `trae_proxy.py` 新增 `_inline_image_decoded_size()` 与 `_prune_historical_inline_images()`，按**最新优先（newest-first）**策略在 `responses_to_chat()`（全部 Codex `/v1/responses` 会话）与 `_solo_messages()`（`role == "tool"` 历史截图）中自动裁剪超出 10MB 总预算或 5MB 单图上限的早期历史图片并替换为简明文本占位符，保留最新截图不中断长会话，同时保持 `/v1/chat/completions` 显式单次 `user` 超限校验不变。
+- **恢复 `/v1/chat/completions` 严格 `image_url` 校验**：`_solo_inline_image()` 仅接受标准 `type == "image_url"` 结构（Responses API 的 `input_image` 由 `responses_to_chat()` 统一转换），确保 `test_issue_solo_images` 全量通过。
+
+### 验证
+
+- `test_v5_client`（14/14 OK，新增 `test_solo_messages_parallel_tool_images_keep_tools_contiguous` 与 `test_responses_historical_images_pruned_newest_first`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.5] - 2026-12-15
 
 ### 修复

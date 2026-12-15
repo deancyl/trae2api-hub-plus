@@ -366,6 +366,68 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIn("502 Bad Gateway", detail)
         self.assertIn("TLB", detail)
 
+    def test_solo_messages_parallel_tool_images_keep_tools_contiguous(self):
+        """Parallel view_image tool results must stay contiguous after assistant.tool_calls (no MiniMax 2013)."""
+        png = (
+            "data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        )
+        payload = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "compare two refs"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "call_img_1", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"a.png"}'}},
+                        {"id": "call_img_2", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"b.png"}'}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_img_1", "content": [{"type": "image_url", "image_url": {"url": png}}]},
+                {"role": "tool", "tool_call_id": "call_img_2", "content": [{"type": "image_url", "image_url": {"url": png}}]},
+            ],
+        }
+        msgs = P._solo_messages(payload)
+        roles = [m["role"] for m in msgs]
+        self.assertEqual(roles, ["user", "assistant", "tool", "tool", "user"])
+        img_parts = [p for p in msgs[-1]["content"] if p.get("type") == "image_url"]
+        self.assertEqual(len(img_parts), 2)
+
+    def test_responses_historical_images_pruned_newest_first(self):
+        """Long /v1/responses sessions exceeding total image budget prune oldest images instead of failing."""
+        import base64
+
+        def _make_img(tag_byte, nbytes):
+            return "data:image/png;base64," + base64.b64encode(bytes([tag_byte]) * nbytes).decode("ascii")
+
+        img1 = _make_img(1, 40)
+        img2 = _make_img(2, 40)
+        img3 = _make_img(3, 40)
+        resp_payload = {
+            "model": "MiniMax-M4",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "inspect"}]},
+                {"type": "function_call", "call_id": "c1", "name": "view_image", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_image", "image_url": img1}]},
+                {"type": "function_call", "call_id": "c2", "name": "view_image", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c2", "output": [{"type": "input_image", "image_url": img2}]},
+                {"type": "function_call", "call_id": "c3", "name": "view_image", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c3", "output": [{"type": "input_image", "image_url": img3}]},
+            ],
+        }
+        with mock.patch.multiple(P, _SOLO_IMAGE_LIMIT=60, _SOLO_IMAGE_TOTAL_LIMIT=90):
+            chat = P.responses_to_chat(resp_payload)
+            solo = P._solo_messages(chat)
+        # Should keep newest 2 images (80 <= 90) and prune oldest img1
+        kept_urls = [
+            p["image_url"]["url"]
+            for m in solo
+            for p in (m.get("content") or [])
+            if isinstance(p, dict) and p.get("type") == "image_url"
+        ]
+        self.assertEqual(kept_urls, [img2, img3])
+
 
 if __name__ == "__main__":
     unittest.main()

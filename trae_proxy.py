@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.5"
+VERSION = "1.13.6"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6227,13 +6227,8 @@ def _solo_inline_image(part, role, remaining):
     if role != "user":
         raise SoloImageError("SOLO images are supported only in user messages")
     image = part.get("image_url")
-    if isinstance(image, dict):
-        url = image.get("url")
-    elif isinstance(image, str):
-        url = image
-    else:
-        url = None
-    if part.get("type") not in ("image_url", "input_image") or not isinstance(url, str):
+    url = image.get("url") if isinstance(image, dict) else None
+    if part.get("type") != "image_url" or not isinstance(url, str):
         raise SoloImageError("SOLO images require an image_url part with image_url.url")
     header, sep, encoded = url.partition(",")
     if not sep or header not in _SOLO_IMAGE_HEADERS or not encoded:
@@ -6258,6 +6253,89 @@ def _solo_inline_image(part, role, remaining):
     return {"type": "image_url", "image_url": {"url": url}}, len(decoded)
 
 
+def _inline_image_decoded_size(part):
+    """Return estimated decoded byte size for a valid inline SOLO data-URI image, or None."""
+    if not isinstance(part, dict):
+        return None
+    if part.get("type") not in ("image_url", "image", "input_image") and "image_url" not in part:
+        return None
+    image = part.get("image_url")
+    if isinstance(image, dict):
+        url = image.get("url")
+    elif isinstance(image, str):
+        url = image
+    else:
+        url = part.get("url")
+    if not isinstance(url, str):
+        return None
+    header, sep, encoded = url.partition(",")
+    if not sep or header not in _SOLO_IMAGE_HEADERS or not encoded:
+        return None
+    stripped = encoded.rstrip("=")
+    return (len(stripped) * 3) // 4
+
+
+def _prune_historical_inline_images(raw_messages, max_total_bytes, max_single_bytes,
+                                    prune_roles=("tool",)):
+    """Keep the newest inline images within SOLO byte budgets; omit older ones as text.
+
+    Walks newest-to-oldest so long multi-turn sessions (e.g. Codex Desktop threads
+    with dozens of view_image screenshots) never exceed the 10MB request cap and brick.
+    Only prunes messages whose role is in `prune_roles`; non-pruned roles still count
+    against the remaining budget so total bytes stay strictly bounded.
+    """
+    if not isinstance(raw_messages, list) or not raw_messages:
+        return raw_messages
+    remaining = max(0, int(max_total_bytes))
+    single_cap = max(0, int(max_single_bytes))
+    prune_set = set(prune_roles or ())
+    out = list(raw_messages)
+    pruned_count = 0
+
+    for msg_idx in range(len(out) - 1, -1, -1):
+        item = out[msg_idx]
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        can_prune = role in prune_set
+        new_content = None
+        for part_idx in range(len(content) - 1, -1, -1):
+            part = content[part_idx]
+            size = _inline_image_decoded_size(part)
+            if size is None:
+                continue
+            if can_prune and size > single_cap:
+                if new_content is None:
+                    new_content = list(content)
+                new_content[part_idx] = {
+                    "type": "text",
+                    "text": "[image omitted: single image exceeds SOLO image size limit]",
+                }
+                pruned_count += 1
+            elif can_prune and size > remaining:
+                if new_content is None:
+                    new_content = list(content)
+                new_content[part_idx] = {
+                    "type": "text",
+                    "text": "[earlier image omitted to stay within SOLO request image budget]",
+                }
+                pruned_count += 1
+            else:
+                remaining = max(0, remaining - size)
+        if new_content is not None:
+            copied = dict(item)
+            copied["content"] = new_content
+            out[msg_idx] = copied
+
+    if pruned_count:
+        log("solo: pruned %d historical inline image(s) to stay within %dB request budget"
+            % (pruned_count, max_total_bytes), level="WARN", tag="chat")
+    return out
+
+
 def _solo_messages(payload):
     """调用方 messages -> SOLO messages（保留工具往返需要的消息结构）。
 
@@ -6267,8 +6345,14 @@ def _solo_messages(payload):
       · tool 回执上游要 tool_call_id + name，而 OpenAI 的 tool 消息只有 tool_call_id，
         所以先从历史 assistant.tool_calls 建 id -> name 映射。
     """
+    raw_messages = _prune_historical_inline_images(
+        payload.get("messages") or [],
+        _SOLO_IMAGE_TOTAL_LIMIT,
+        _SOLO_IMAGE_LIMIT,
+        prune_roles=("tool",),
+    )
     id_to_name = {}
-    for item in payload.get("messages") or []:
+    for item in raw_messages:
         if not isinstance(item, dict) or str(item.get("role") or "") != "assistant":
             continue
         for call in item.get("tool_calls") or []:
@@ -6280,7 +6364,24 @@ def _solo_messages(payload):
                 id_to_name[call_id] = str(fn["name"])
     messages = []
     remaining_image_bytes = _SOLO_IMAGE_TOTAL_LIMIT
-    for item in payload.get("messages") or []:
+    pending_tool_images = []
+    pending_tool_names = []
+
+    def _flush_pending_tool_images():
+        if not pending_tool_images:
+            return
+        label = ", ".join(dict.fromkeys(pending_tool_names)) or "tool"
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "[Tool image output from %s]" % label},
+                *pending_tool_images,
+            ],
+        })
+        pending_tool_images.clear()
+        pending_tool_names.clear()
+
+    for item in raw_messages:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role") or "user")
@@ -6310,6 +6411,17 @@ def _solo_messages(payload):
             blocks = []
         else:
             continue
+        if role == "user" and pending_tool_images:
+            label = ", ".join(dict.fromkeys(pending_tool_names)) or "tool"
+            blocks = [
+                {"type": "text", "text": "[Tool image output from %s]" % label},
+                *pending_tool_images,
+                *blocks,
+            ]
+            pending_tool_images.clear()
+            pending_tool_names.clear()
+        elif role != "tool":
+            _flush_pending_tool_images()
         message = {"role": role, "content": blocks}
         if role == "assistant":
             calls = []
@@ -6351,13 +6463,9 @@ def _solo_messages(payload):
             continue
         messages.append(message)
         if deferred_tool_images:
-            messages.append({
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "[Tool image output from %s]" % (message.get("name") or "tool")},
-                    *deferred_tool_images,
-                ],
-            })
+            pending_tool_images.extend(deferred_tool_images)
+            pending_tool_names.append(message.get("name") or "tool")
+    _flush_pending_tool_images()
     return messages
 
 
@@ -9335,6 +9443,12 @@ def responses_to_chat(payload):
                 # 未知 item 不静默丢弃：丢工具调用会让上游记录不一致
                 log("responses: WARNING unhandled input item type=%r keys=%s"
                     % (itype, sorted(item.keys())[:8]))
+    messages = _prune_historical_inline_images(
+        messages,
+        _SOLO_IMAGE_TOTAL_LIMIT,
+        _SOLO_IMAGE_LIMIT,
+        prune_roles=("tool", "user"),
+    )
     chat = {"model": payload.get("model"), "messages": messages}
     for key in ("temperature", "top_p", "seed"):
         if payload.get(key) is not None:
