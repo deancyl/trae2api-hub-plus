@@ -549,12 +549,61 @@ def extract_normalized_effort(payload):
     return _EFFORT_CANONICAL.get(s, s)
 
 
+_CONTENT_POLICY_TOKENS = (
+    "input_sensitive_content",
+    "output_sensitive_content",
+    "sensitive_content",
+    "sensitivecontent",
+    "content_filter",
+    "contentfilter",
+    "content_policy_rejected",
+    "datainspectionfailed",
+    "inappropriate content",
+    "input text data may contain",
+)
+
+
+def is_content_policy_error(text):
+    """Return True when upstream error text/code indicates deterministic content-safety rejection."""
+    low = str(text or "").lower()
+    if not low:
+        return False
+    return any(tok in low for tok in _CONTENT_POLICY_TOKENS)
+
+
+def _peek_http_error_body(exc, max_bytes=65536):
+    """Read and cache an HTTPError body once so downstream callers can still inspect it."""
+    cached = getattr(exc, "_trae_raw_body", None)
+    if cached is not None:
+        return cached
+    raw = b""
+    try:
+        raw = exc.read(max_bytes + 1)
+    except Exception:
+        raw = b""
+    try:
+        exc._trae_raw_body = raw
+    except Exception:
+        pass
+    return raw
+
+
 def format_upstream_error_message(obj, default_msg="upstream error"):
     """Format an upstream Trae SSE error dict, enriching empty 4031 quota messages from extra JSON."""
     if not isinstance(obj, dict):
         return str(obj or default_msg)
     code = obj.get("code")
     msg = str(obj.get("message") or obj.get("msg") or "").strip()
+    err_obj = obj.get("error")
+    err_tag = ""
+    if isinstance(err_obj, dict):
+        err_tag = str(err_obj.get("code") or err_obj.get("type") or "").strip()
+        if not msg:
+            msg = str(err_obj.get("message") or err_obj.get("msg") or "").strip()
+    elif isinstance(err_obj, str):
+        err_tag = err_obj.strip()
+    if not err_tag and obj.get("type"):
+        err_tag = str(obj.get("type") or "").strip()
     if not msg and str(code) == "4031":
         extra_info = {}
         raw_extra = obj.get("extra")
@@ -578,7 +627,9 @@ def format_upstream_error_message(obj, default_msg="upstream error"):
         act_hint = ("，活动: %s" % act_id) if act_id else ""
         msg = "当前模型免费活动额度已达上限（规则: %s%s%s），请切换其他模型或稍后重试" % (rule, act_hint, reset_hint)
     if not msg:
-        msg = str(obj.get("error") or default_msg)
+        msg = err_tag or str(err_obj or default_msg)
+    elif err_tag and err_tag.lower() not in msg.lower():
+        msg = "%s: %s" % (err_tag, msg)
     return msg
 
 
@@ -942,7 +993,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     new_state.orig_to_full = orig_to_full
     new_state.full_to_orig = full_to_orig
 
-    # Build raw_rules from system/developer instructions + optional history bootstrap
+    # Build raw_rules from system/developer instructions only (history is inlined into user_message)
     raw_rules = []
     if sys_prompt:
         raw_rules.append({
@@ -953,24 +1004,23 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
 
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
-    elif last_role == "user":
-        prior = _format_history_bootstrap(turns[:-1], max_chars=120000, recent_tool_max=16000, recent_window=12)
-        if prior:
-            raw_rules.append({
-                "file_path": "CONVERSATION_HISTORY.md",
-                "content": "Prior conversation context (continue seamlessly from here):\n\n" + prior,
-                "rule_type": "always_apply",
-            })
-        user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
     else:
-        # Rare stateless call ending in tool/assistant without cached context_id
-        prior = _format_history_bootstrap(turns, max_chars=120000, recent_tool_max=16000, recent_window=12)
-        raw_rules.append({
-            "file_path": "CONVERSATION_HISTORY.md",
-            "content": "Prior conversation and latest tool outputs:\n\n" + prior,
-            "rule_type": "always_apply",
-        })
-        user_txt = "Continue based on the latest tool outputs above."
+        # Inline history directly into user_message instead of raw_rules (CONVERSATION_HISTORY.md):
+        # Trae CN v5/generate silently drops oversized raw_rules entries, collapsing prompt_tokens
+        # to ~19k and causing model amnesia ("there are no tool outputs in the conversation").
+        inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=120000, tool_cap=16000)
+        if last_role == "user":
+            user_txt = (
+                "## Conversation Transcript\n\n"
+                + inline_ctx
+                + "\n\nRespond to the latest user message above."
+            )
+        else:
+            user_txt = (
+                "## Conversation Transcript\n\n"
+                + inline_ctx
+                + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
+            )
 
     agent_type = agent_type_override or resolve_v5_agent_type(model_key, remote_agent_models=remote_agent_models)
     if agent_type == "solo_agent_remote" and caps is not None:
@@ -1100,13 +1150,14 @@ _V5_TRANSIENT_CODES = frozenset((500, 502, 503, 504))
 
 
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
-                 timeout=180, client_meta=None, store=None, remote_agent_models=None):
+                 timeout=180, client_meta=None, store=None, remote_agent_models=None,
+                 before_send=None):
     """Open a streaming POST /api/agent/v5/generate request.
 
     Resilience:
     1. If a cached continuation (tool_results / user_followup) fails with a stale-pod
        or gateway 5xx error, evict the stale session state and transparently retry
-       once with a fresh conversation_id and CONVERSATION_HISTORY.md bootstrap.
+       once with a fresh conversation_id and inline transcript bootstrap.
     2. If a fresh request fails with HTTP 400 (e.g. Trae moved or added a model to
        solo_agent_remote vs solo_agent_lite), automatically flip agent_type once
        and cache the winning agent_type for future requests on this model.
@@ -1117,12 +1168,18 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
         display_name=display_name, session_key=session_key, store=used_store,
         remote_agent_models=remote_agent_models,
     )
+    if before_send is not None:
+        before_send(body)
     headers = build_v5_headers(account, client_meta=client_meta)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        if exc.code in (400, 422):
+            raw_err = _peek_http_error_body(exc)
+            if is_content_policy_error(raw_err[:2048].decode("utf-8", "replace")):
+                raise
         if (
             exc.code in _V5_STALE_RETRY_CODES
             and meta.get("mode") in ("tool_results", "user_followup")
@@ -1139,6 +1196,8 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 store=used_store, force_fresh=True,
                 remote_agent_models=remote_agent_models,
             )
+            if before_send is not None:
+                before_send(body)
             headers = build_v5_headers(account, client_meta=client_meta)
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
@@ -1157,6 +1216,8 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 agent_type_override=alt_agent,
                 remote_agent_models=remote_agent_models,
             )
+            if before_send is not None:
+                before_send(body2)
             headers2 = build_v5_headers(account, client_meta=client_meta)
             data2 = json.dumps(body2, ensure_ascii=False).encode("utf-8")
             req2 = urllib.request.Request(V5_GENERATE_URL, data=data2, headers=headers2, method="POST")
@@ -1391,7 +1452,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             if callable(status_mapper):
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
-            raise upstream_error_cls(502, "v5 error %s: %s" % (code, msg))
+            st = 400 if is_content_policy_error("%s %s" % (code or "", msg)) else 502
+            raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
 
         if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
             isinstance(obj.get("position"), int) and obj.get("queue_id")
@@ -1543,8 +1605,9 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         yield {"content": fallback_txt}, None, None
         finish_reason = finish_reason or "stop"
     else:
+        st = 400 if is_content_policy_error(finish_reason) else 502
         raise upstream_error_cls(
-            502, _empty_content_detail("v5/generate", seen_events, finish_reason))
+            st, _empty_content_detail("v5/generate", seen_events, finish_reason))
 
     yield {}, finish_reason, None
     if usage is not None:
@@ -1758,7 +1821,7 @@ class V3AgentStreamResponse:
 
 def open_v3_agent_chat(account, payload, model_key, display_name=None, session_key=None,
                        timeout=180, client_meta=None, store=None, remote_agent_models=None,
-                       use_max_mode=False):
+                       use_max_mode=False, before_send=None):
     """Open a streaming POST /api/agent/v3/create_agent_task request.
 
     Includes automatic stale-history recovery and HTTP 400 agent_type flip + cache.
@@ -1775,11 +1838,17 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
         device_id=dev_id, ide_version=ide_ver,
         use_max_mode=use_max_mode,
     )
+    if before_send is not None:
+        before_send(body)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        if exc.code in (400, 422):
+            raw_err = _peek_http_error_body(exc)
+            if is_content_policy_error(raw_err[:2048].decode("utf-8", "replace")):
+                raise
         if exc.code in _V5_STALE_RETRY_CODES and meta.get("mode") == "user_followup":
             try:
                 exc.close()
@@ -1797,6 +1866,8 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 ide_version=headers.get("X-Ide-Version") or "3.4.36",
                 use_max_mode=use_max_mode,
             )
+            if before_send is not None:
+                before_send(body)
             req = urllib.request.Request(
                 V3_AGENT_CREATE_URL,
                 data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -1825,6 +1896,8 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                     ide_version=headers_std.get("X-Ide-Version") or "3.4.36",
                     use_max_mode=False,
                 )
+                if before_send is not None:
+                    before_send(body_std)
                 req_std = urllib.request.Request(
                     V3_AGENT_CREATE_URL,
                     data=json.dumps(body_std, ensure_ascii=False).encode("utf-8"),
@@ -1841,6 +1914,10 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                         timeout=timeout, request_body=body,
                     )
                 except urllib.error.HTTPError as exc_std:
+                    if exc_std.code in (400, 422):
+                        raw_std = _peek_http_error_body(exc_std)
+                        if is_content_policy_error(raw_std[:2048].decode("utf-8", "replace")):
+                            raise
                     if exc_std.code != 400:
                         raise
                     try:
@@ -1858,6 +1935,8 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 ide_version=headers2.get("X-Ide-Version") or "3.4.36",
                 use_max_mode=False,
             )
+            if before_send is not None:
+                before_send(body2)
             req2 = urllib.request.Request(
                 V3_AGENT_CREATE_URL,
                 data=json.dumps(body2, ensure_ascii=False).encode("utf-8"),
@@ -2001,7 +2080,8 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             if callable(status_mapper):
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
-            raise upstream_error_cls(502, "v3 agent error %s: %s" % (code, msg))
+            st = 400 if is_content_policy_error("%s %s" % (code or "", msg)) else 502
+            raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
 
         if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
             isinstance(obj.get("position"), int) and obj.get("queue_id")
@@ -2154,8 +2234,9 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         yield {"content": fallback_txt}, None, None
         finish_reason = finish_reason or "stop"
     else:
+        st = 400 if is_content_policy_error(finish_reason) else 502
         raise upstream_error_cls(
-            502, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason))
+            st, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason))
 
     yield {}, finish_reason, None
     if usage is not None:

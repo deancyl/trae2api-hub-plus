@@ -481,8 +481,15 @@ def _http_error(exc):
     if isinstance(payload, dict):
         inner = payload.get("error")
         upstream_code = payload.get("code")
-        if upstream_code is None and isinstance(inner, dict):
-            upstream_code = inner.get("code")
+        err_tag = ""
+        if isinstance(inner, dict):
+            if upstream_code is None:
+                upstream_code = inner.get("code")
+            raw_tag = inner.get("code") or inner.get("type") or ""
+            if isinstance(raw_tag, str):
+                err_tag = raw_tag.strip()
+        elif isinstance(inner, str):
+            err_tag = inner.strip()
         if upstream_code not in (None, ""):
             code = upstream_code
         upstream_msg = payload.get("message") or payload.get("msg")
@@ -493,6 +500,10 @@ def _http_error(exc):
                 upstream_msg = inner
         if upstream_msg:
             message = str(upstream_msg)
+            if err_tag and err_tag.lower() not in message.lower():
+                message = "%s: %s" % (err_tag, message)
+        elif err_tag:
+            message = err_tag
     return UpstreamError(code, message, status, payload=payload)
 
 

@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.2"
+VERSION = "1.14.3"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6825,6 +6825,12 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         display_name = str(payload.get("model") or model_key).strip()
         client_meta = _detect_trae_cn_client_meta()
 
+        def _check_outbound_context(outbound_body):
+            _enforce_solo_context(
+                payload, display_name, model_key, realm="cn",
+                content_override=outbound_body,
+            )
+
         # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown)
         if not trae_v5_client.is_v5_cooled_down():
             try:
@@ -6837,13 +6843,18 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     timeout=timeout,
                     client_meta=client_meta,
                     remote_agent_models=SOLO_AGENT_ONLY,
+                    before_send=_check_outbound_context,
                 )
             except urllib.error.HTTPError as exc:
                 detail = ""
+                detail_probe = ""
                 terminal = None
                 try:
-                    raw = exc.read(64 * 1024 + 1)
-                    detail = raw[:600].decode("utf-8", "replace")
+                    raw = getattr(exc, "_trae_raw_body", None)
+                    if raw is None:
+                        raw = exc.read(64 * 1024 + 1)
+                    detail_probe = raw[:2048].decode("utf-8", "replace")
+                    detail = detail_probe[:600]
                     if len(raw) <= 64 * 1024:
                         terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
                 except Exception:
@@ -6855,6 +6866,12 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                         pass
                 if terminal is not None:
                     raise terminal from exc
+                if _is_content_policy_error(detail_probe):
+                    raise UpstreamStatus(
+                        400,
+                        "v5 %s HTTP %s content_policy_rejected: %s"
+                        % (model_key, exc.code, _summarize_http_detail(detail_probe)),
+                    ) from exc
                 if model_key in SOLO_AGENT_ONLY and int(exc.code) < 500:
                     raise UpstreamStatus(
                         int(exc.code),
@@ -6864,6 +6881,8 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     trae_v5_client.mark_v5_5xx()
                 log("solo: v5/generate HTTP %s on '%s' (%s) -> trying v3/create_agent_task"
                     % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
+            except UpstreamStatus:
+                raise
             except Exception as exc:
                 log("solo: v5/generate error on '%s' (%s) -> trying v3/create_agent_task"
                     % (model_key, str(exc)[:160]), level="WARN", tag="chat")
@@ -6883,13 +6902,18 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 client_meta=client_meta,
                 remote_agent_models=SOLO_AGENT_ONLY,
                 use_max_mode=_v3_use_max,
+                before_send=_check_outbound_context,
             )
         except urllib.error.HTTPError as exc:
             detail = ""
+            detail_probe = ""
             terminal = None
             try:
-                raw = exc.read(64 * 1024 + 1)
-                detail = raw[:600].decode("utf-8", "replace")
+                raw = getattr(exc, "_trae_raw_body", None)
+                if raw is None:
+                    raw = exc.read(64 * 1024 + 1)
+                detail_probe = raw[:2048].decode("utf-8", "replace")
+                detail = detail_probe[:600]
                 if len(raw) <= 64 * 1024:
                     terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
             except Exception:
@@ -6901,6 +6925,12 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     pass
             if terminal is not None:
                 raise terminal from exc
+            if _is_content_policy_error(detail_probe):
+                raise UpstreamStatus(
+                    400,
+                    "v3-agent %s HTTP %s content_policy_rejected: %s"
+                    % (model_key, exc.code, _summarize_http_detail(detail_probe)),
+                ) from exc
             if (model_key in SOLO_AGENT_ONLY and int(exc.code) < 500) or trae_v5_client.v5_strict():
                 raise UpstreamStatus(
                     int(exc.code),
@@ -6908,19 +6938,50 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 ) from exc
             log("solo: v3/create_agent_task HTTP %s on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (exc.code, model_key, _summarize_http_detail(detail)[:160]), level="WARN", tag="chat")
+        except UpstreamStatus:
+            raise
         except Exception as exc:
             if trae_v5_client.v5_strict():
                 raise UpstreamStatus(502, "v3-agent %s error: %s" % (model_key, str(exc)[:200])) from exc
             log("solo: v3/create_agent_task error on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
+        # Falling back to uncompressed v3/llm_utils_chat: enforce budget on the raw full payload now.
+        _enforce_solo_context(payload, display_name, model_key, realm="cn")
     elif has_active_img:
         log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
             % (model_key,), level="INFO", tag="chat")
 
-    return _open_solo_chat_fallback(
-        account, payload, model_key,
-        session_key=session_key, timeout=timeout, prebuilt_body_bytes=prebuilt_body_bytes,
-    )
+    try:
+        return _open_solo_chat_fallback(
+            account, payload, model_key,
+            session_key=session_key, timeout=timeout, prebuilt_body_bytes=prebuilt_body_bytes,
+        )
+    except urllib.error.HTTPError as exc:
+        raw = getattr(exc, "_trae_raw_body", None)
+        if raw is None:
+            try:
+                raw = exc.read(64 * 1024 + 1)
+            except Exception:
+                raw = b""
+            try:
+                exc._trae_raw_body = raw
+            except Exception:
+                pass
+        detail_probe = raw[:2048].decode("utf-8", "replace")
+        if _is_content_policy_error(detail_probe):
+            try:
+                exc.close()
+            except Exception:
+                pass
+            raise UpstreamStatus(
+                400,
+                "solo %s HTTP %s content_policy_rejected: %s"
+                % (model_key, exc.code, _summarize_http_detail(detail_probe)),
+            ) from exc
+        raise
+
+
+_ORIG_OPEN_SOLO_UPSTREAM = _open_solo_upstream
 
 
 def _solo_cached_tokens(event):
@@ -7085,7 +7146,12 @@ def _solo_deltas(resp):
                 fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
             yield {"content": fallback_txt}, None, None
         else:
-            raise UpstreamStatus(502, "solo returned empty content")
+            raise UpstreamStatus(
+                400 if _is_content_policy_error(finish_reason) else 502,
+                "solo returned empty content (finish=%s)" % (finish_reason or "-")
+                if finish_reason and finish_reason != "stop"
+                else "solo returned empty content",
+            )
     # Wire order matches the buffered replay and OpenAI: the finish chunk comes
     # first, then the standalone usage chunk (choices=[]) as the last data frame.
     yield {}, finish_reason, None
@@ -7106,7 +7172,12 @@ def trae_solo_chat(account, payload, timeout=180):
         resp = _open_solo_upstream(account, payload, model, timeout=timeout, prebuilt_body_bytes=prebuilt)
     except urllib.error.HTTPError as exc:
         with exc:
-            detail = exc.read(2000).decode("utf-8", "replace")
+            raw = getattr(exc, "_trae_raw_body", None)
+            if raw is None:
+                raw = exc.read(2000)
+            detail = raw[:2000].decode("utf-8", "replace")
+        if _is_content_policy_error(detail):
+            raise UpstreamStatus(400, "solo HTTP %s content_policy_rejected: %s" % (exc.code, detail[:800])) from exc
         raise RuntimeError("solo HTTP %s: %s" % (exc.code, detail[:800])) from exc
     text, reasoning = [], []
     calls, usage, finish = [], {}, None
@@ -7126,11 +7197,16 @@ def trae_solo_chat(account, payload, timeout=180):
     except TerminalProviderError:
         raise
     except UpstreamStatus as exc:
+        if _is_content_policy_error(exc.detail):
+            raise
         raise RuntimeError(exc.detail) from exc
     finally:
         resp.close()
     return {"content": "".join(text), "reasoning": "".join(reasoning),
             "tool_calls": calls, "finish_reason": finish, "usage": usage, "model": model}
+
+
+_ORIG_TRAE_SOLO_CHAT = trae_solo_chat
 
 
 def trae_open_chat(account, realm, body, host=None, timeout=600):
@@ -7170,7 +7246,22 @@ def trae_exc_code_detail(exc):
         return int(exc.code), detail or ""
     code = getattr(exc, "code", None)
     status = getattr(exc, "status", None)
-    message = getattr(exc, "detail", "") or getattr(exc, "message", "") or str(exc)
+    message = str(getattr(exc, "detail", "") or getattr(exc, "message", "") or str(exc))
+    err_tags = []
+    if isinstance(code, str) and code.strip() and code.strip().lower() not in message.lower():
+        err_tags.append(code.strip())
+    payload = getattr(exc, "payload", None)
+    if isinstance(payload, dict):
+        inner_err = payload.get("error")
+        if isinstance(inner_err, str) and inner_err.strip() and inner_err.strip().lower() not in message.lower():
+            err_tags.append(inner_err.strip())
+        elif isinstance(inner_err, dict):
+            for _k in ("code", "type"):
+                _v = inner_err.get(_k)
+                if isinstance(_v, str) and _v.strip() and _v.strip().lower() not in message.lower():
+                    err_tags.append(_v.strip())
+    if err_tags:
+        message = "%s: %s" % (" ".join(dict.fromkeys(err_tags)), message)
     if isinstance(code, int) and code in TRAE_ERROR_MAP:
         http_status, kind = TRAE_ERROR_MAP[code]
         return http_status, "trae %s %s: %s" % (code, kind,
@@ -7468,8 +7559,21 @@ def trae_error_status(code, message="", error=""):
         code_i = int(code)
     except (TypeError, ValueError):
         code_i = 0
+    err_tag = ""
+    if isinstance(error, dict):
+        err_tag = str(error.get("code") or error.get("type") or "").strip()
+    elif isinstance(error, str):
+        err_tag = error.strip()
+    text = (str(message or "").strip() or err_tag or str(error or "").strip())
+    if err_tag and err_tag.lower() not in text.lower():
+        text = "%s: %s" % (err_tag, text)
+    if _is_content_policy_error("%s %s %s" % (code or "", message or "", error or "")):
+        detail = "trae %s content_policy_rejected: %s" % (
+            code_i or (str(code or "").strip() or "?"),
+            text[:300] or "(content policy rejected)",
+        )
+        return 400, detail, "content_policy_rejected"
     status, kind = TRAE_ERROR_MAP.get(code_i, (502, "upstream_error"))
-    text = (str(message or "").strip() or str(error or "").strip())
     detail = "trae %s %s: %s" % (code_i or "?", kind,
                                  text[:300] or "(no upstream message)")
     return status, detail, kind
@@ -7836,21 +7940,55 @@ def estimate_context_tokens(content):
     return int(cjk * 0.6 + (len(text) - cjk) * 0.3)
 
 
-def enforce_model_context(payload, model, realm):
+def enforce_model_context(payload, model, realm, content_override=None):
     """Enforce an explicitly configured local estimated budget; never truncate history.
 
     This is not an upstream tokenizer or a way to unlock the provider's window;
     see estimate_context_tokens() for the deliberately conservative estimate.
+    When content_override is supplied (e.g. a compacted v5/v3-agent outbound body),
+    estimate input tokens from that actual outbound content rather than the raw
+    uncompacted client transcript.
     """
     meta = catalog_meta_for(model, realm)
     limit = trae_settings.model_context_tokens(ACCOUNTS_DIR, model, meta=meta, realm=realm)
     if not limit:
         return
-    content = {key: payload[key] for key in ("messages", "tools", "tool_choice") if key in payload}
+    if content_override is not None:
+        content = content_override
+    else:
+        content = {key: payload[key] for key in ("messages", "tools", "tool_choice") if key in payload}
     estimate = estimate_context_tokens(content)
     reserve = estimate_request_tokens(payload)
     if estimate + reserve > limit:
         raise UpstreamStatus(400, "Configured local context budget exceeded: estimated %d tokens + output reserve %d > %d tokens. No messages were truncated; this estimate is not provider token usage." % (estimate, reserve, limit))
+
+
+def _enforce_solo_context(payload, model, model_key, realm="cn", content_override=None):
+    enforce_model_context(payload, model, realm, content_override=content_override)
+    if model_key and model_key != model:
+        enforce_model_context(payload, model_key, realm, content_override=content_override)
+
+
+def _solo_uses_managed_context(payload):
+    """Return True when _open_solo_upstream will route via v5/generate or
+    v3/create_agent_task (which manage incremental continuation and epoch
+    compaction instead of forwarding the raw full history)."""
+    if (
+        _open_solo_chat is not _ORIG_OPEN_SOLO_CHAT
+        or _open_solo_upstream is not _ORIG_OPEN_SOLO_UPSTREAM
+        or trae_solo_chat is not _ORIG_TRAE_SOLO_CHAT
+        or urllib.request.urlopen is not _ORIG_URLOPEN
+    ):
+        return False
+    try:
+        import trae_v5_client
+    except Exception:
+        return False
+    if not trae_v5_client.v5_enabled():
+        return False
+    if trae_v5_client.payload_has_active_turn_images(payload):
+        return False
+    return True
 
 
 def build_trae_body(payload, account=None, model_key=None, realm=None):
@@ -8191,23 +8329,41 @@ _CLIENT_FAULT_MARKERS = (
     "permission_error",
     '"Range of ',
     # 上游内容安全审核：确定性拒绝，重试无效（本轮日志实证
-    # InternalError.Algo.DataInspectionFailed: Input text data may contain
-    # inappropriate content.）
+    # InternalError.Algo.DataInspectionFailed / input_sensitive_content）
     "DataInspectionFailed",
     "inappropriate content",
     "input text data may contain",
     "ContentFilter",
     "SensitiveContent",
+    "input_sensitive_content",
+    "output_sensitive_content",
+    "sensitive_content",
+    "content_filter",
+    "content_policy_rejected",
 )
 
-# 内容审核类错误（用户输入侧问题，需专门的中文解释）
+# 内容审核类错误（用户输入侧问题，需专门的中文解释，大小写不敏感匹配）
 _CONTENT_POLICY_MARKERS = (
-    "DataInspectionFailed",
+    "datainspectionfailed",
     "inappropriate content",
     "input text data may contain",
-    "ContentFilter",
-    "SensitiveContent",
+    "contentfilter",
+    "content_filter",
+    "content_policy_rejected",
+    "sensitivecontent",
+    "sensitive_content",
+    "input_sensitive_content",
+    "output_sensitive_content",
 )
+
+
+def _is_content_policy_error(exc_or_detail):
+    detail = exc_or_detail if isinstance(exc_or_detail, str) else (
+        getattr(exc_or_detail, "detail", "") or "")
+    low = detail.lower()
+    if not low:
+        return False
+    return any(m in low for m in _CONTENT_POLICY_MARKERS)
 
 
 def _is_transient_upstream(code, detail):
@@ -8220,7 +8376,7 @@ def _is_transient_upstream(code, detail):
     detail = detail or ""
     if code in (401, 403, 429):
         return False        # 凭证/频控各自有专门处理路径，不属瞬时重试类
-    if any(m in detail for m in _CLIENT_FAULT_MARKERS):
+    if _is_content_policy_error(detail) or any(m in detail for m in _CLIENT_FAULT_MARKERS):
         return False
     if code in TRANSIENT_HTTP_CODES or code >= 500:
         return True
@@ -8282,6 +8438,13 @@ def friendly_upstream_error(code, detail):
         return ("上游鉴权失败（Trae 1001）：网关已尝试刷新 token 并换号；"
                 "若持续出现请重新导入该账号凭证。上游详情：%s"
                 % (detail[:200] or "(无详情)"), "authentication_error")
+    # 0.7) 上游内容安全审核（确定性拒绝，0 重试、不冷却账号，先于空返回与瞬时判断）
+    if _is_content_policy_error(detail):
+        return ("上游内容安全审核未通过（input_sensitive_content / DataInspectionFailed）："
+                "输入或上下文可能触发内容安全策略，属确定性拒绝、重试无效且未冷却账号。"
+                "请检查/缩短输入（系统提示词、超长历史、工具输出或粘贴文本）后重试。上游详情：%s"
+                % detail[:300],
+                "content_policy_rejected")
     # 0.8) v1.14.1：上游空返回（HTTP 200 但无任何正文/思考/工具调用）
     if EMPTY_CONTENT_MARKER in detail:
         return ("上游返回空内容（HTTP 200，但未产出任何正文/思考/工具调用）："
@@ -8289,13 +8452,6 @@ def friendly_upstream_error(code, detail):
                 "账号未被冷却，其他会话不受影响。若同一输入反复出现，请调整输入内容"
                 "或切换模型后重试。上游详情：%s" % detail[:300],
                 "upstream_empty_response")
-    # 1) 上游内容安全审核（确定性拒绝，先于瞬时判断——重试无效）
-    if any(m in detail for m in _CONTENT_POLICY_MARKERS):
-        return ("上游内容安全审核未通过 (DataInspectionFailed)：输入可能含不当内容，"
-                "属确定性拒绝、重试无效。请检查/缩短输入（系统提示词、超长历史、"
-                "工具定义或粘贴的代码/文本）后重试。上游详情：%s"
-                % detail[:300],
-                "content_policy_rejected")
     if _is_transient_upstream(code_i, detail) or (
             "provider_error" in detail and "invalid_" not in detail):
         return ("上游瞬时故障 (HTTP %s)：网关已对同账号自动重试仍失败，"
@@ -8401,6 +8557,13 @@ def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None
         # issue #37：坏参数是模型生成内容的问题，**不是账号不可用**——
         # 记录成账号冷却会让一个健康账号被无辜停用（还会解绑会话）。
         return
+    if _is_content_policy_error(detail):
+        # 内容安全审核拒绝是输入侧确定性拒绝，不是账号不可用：0 冷却、不解绑会话。
+        log("upstream content policy rejected on '%s' (%s) - account %s NOT cooled"
+            % (model, detail[:160],
+               str(getattr(account, "uid", "") or "")[:8]),
+            level="WARN", tag="chat")
+        return
     if _is_empty_content_error(detail):
         # v1.14.1：内容/审核空返回不伤账号、不连坐其他会话（见 EMPTY_CONTENT_MARKER）。
         log("upstream empty content on '%s' (%s) - account %s NOT cooled"
@@ -8492,6 +8655,8 @@ def should_retry_envelope(exc, emitted_bytes, attempt):
         return False
     status_int = _to_int_status(getattr(exc, "status", 502))
     detail = getattr(exc, "detail", "") or ""
+    if _is_content_policy_error(detail):
+        return False
     # 401/403 (含 10605 排队被拒) 与 429 在未吐出字节前均允许通过 reopen 换号重试
     if status_int in (401, 403, 429):
         return True
@@ -8671,9 +8836,8 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
 
     model_key = solo_model or trae_catalog.resolve_upstream_key(model, realm=realm)
     if solo_model:
-        enforce_model_context(payload, model, realm)
-        if model_key != model:
-            enforce_model_context(payload, model_key, realm)
+        if not _solo_uses_managed_context(payload):
+            _enforce_solo_context(payload, model, model_key, realm)
         body_obj = _solo_body(payload, model_key, session_key=session_key)
     else:
         body_obj = build_trae_body(payload, None, model_key, realm=realm)
@@ -8790,8 +8954,13 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                 try:
                     # Legacy urllib transport: parse a bounded, complete JSON body
                     # separately from the shorter diagnostic used for other errors.
-                    raw = exc.read(64 * 1024 + 1)
-                    detail = raw[:600].decode("utf-8", "replace")
+                    raw = getattr(exc, "_trae_raw_body", None)
+                    if raw is None:
+                        raw = exc.read(64 * 1024 + 1)
+                    detail_probe = raw[:2048].decode("utf-8", "replace")
+                    detail = detail_probe[:600]
+                    if _is_content_policy_error(detail_probe) and not _is_content_policy_error(detail):
+                        detail = "content_policy_rejected: " + detail
                     if len(raw) <= 64 * 1024:
                         terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
                 except Exception:
@@ -8808,6 +8977,14 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                     pass
                 exc_obj = exc
                 code = int(exc.code)
+            except TerminalProviderError as exc:
+                _note_provider_terminal(account, exc, model)
+                raise
+            except UpstreamStatus as exc:
+                if _to_int_status(exc.status) == 400:
+                    raise
+                exc_obj = exc
+                code, detail = _to_int_status(exc.status), exc.detail
             except Exception as exc:
                 exc_obj = exc
                 if isinstance(exc, getattr(_trae_client, "UpstreamError", ())):
@@ -8821,8 +8998,8 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                 if trae_refresh_account(account, realm, force=True):
                     refreshed = True
                     continue
-            if code in TRAE_CLIENT_FAULT_CODES:
-                raise UpstreamStatus(code, detail or "invalid request")
+            if code in TRAE_CLIENT_FAULT_CODES or _is_content_policy_error(detail):
+                raise UpstreamStatus(400 if _is_content_policy_error(detail) else code, detail or "invalid request")
             if code in (401, 403, 429):
                 break
             if _is_transient_upstream(code, detail) \
@@ -9031,7 +9208,8 @@ def _inner_error_kind(code, message):
     if not low:
         return ""
     if any(k in low for k in ("datainspectionfailed", "inappropriate content",
-                              "contentfilter", "sensitivecontent",
+                              "contentfilter", "content_filter",
+                              "sensitivecontent", "sensitive_content",
                               "data_inspection")):
         return "content_policy"
     if any(k in low for k in ("rate_limit", "throttl", "frequency limit",
@@ -9149,6 +9327,12 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
                 meta["model"] = model_name
             yield frame({"role": "assistant", "content": ""})
             continue
+        if event == "message" and obj.get("error") and not (
+            obj.get("response") or obj.get("reasoning_content") or obj.get("tool_calls")
+        ):
+            status, detail, _kind = trae_error_status(
+                obj.get("code"), obj.get("message"), obj.get("error"))
+            raise UpstreamStatus(status, detail)
         if event in ("output", "message"):
             reasoning = obj.get("reasoning_content")
             if isinstance(reasoning, str) and reasoning:
@@ -11934,12 +12118,11 @@ class Handler(BaseHTTPRequestHandler):
         blocked = self._model_precheck(model, trae_realm(realm), aliases=aliases)
         if blocked:
             return self._error(getattr(self, "_precheck_status", 400), blocked, "invalid_request_error")
-        try:
-            enforce_model_context(payload, model, "cn")
-            if solo_key and solo_key != model:
-                enforce_model_context(payload, solo_key, "cn")
-        except UpstreamStatus as exc:
-            return self._error(exc.status, exc.detail, "invalid_request_error")
+        if not _solo_uses_managed_context(payload):
+            try:
+                _enforce_solo_context(payload, model, solo_key, "cn")
+            except UpstreamStatus as exc:
+                return self._error(exc.status, exc.detail, "invalid_request_error")
         session_key = extract_session_key(getattr(self, "headers", {}), payload)
         if session_key:
             session_key = ("solo", self._key_id_for_usage(), session_key)
@@ -11962,6 +12145,42 @@ class Handler(BaseHTTPRequestHandler):
                     session_key=session_key, timeout=180, prebuilt_body_bytes=body)
             except (SoloRequestError, SoloImageError) as exc:
                 return self._error(400, str(exc), "invalid_request_error")
+            except urllib.error.HTTPError as exc:
+                raw = getattr(exc, "_trae_raw_body", None)
+                if raw is None:
+                    try:
+                        raw = exc.read(2048)
+                    except Exception:
+                        raw = b""
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                detail = raw[:2048].decode("utf-8", "replace")
+                if _is_content_policy_error(detail):
+                    record_error(model, 400, detail[:300],
+                                 elapsed_ms=int((time.monotonic()-started)*1000))
+                    msg, etype = friendly_upstream_error(400, detail)
+                    return self._error(400, msg, etype)
+                record_error(model, 502, "solo HTTP %s: %s" % (exc.code, detail[:160]),
+                             elapsed_ms=int((time.monotonic()-started)*1000))
+                return self._error(502, "Trae SOLO upstream failed: %s" % exc,
+                                   "upstream_error")
+            except TerminalProviderError as exc:
+                _note_provider_terminal(account, exc, model)
+                record_error(model, exc.status, exc.detail,
+                             elapsed_ms=int((time.monotonic()-started)*1000))
+                msg, kind = _upstream_status_message(exc)
+                return self._json(exc.status, {"error": {
+                    "message": msg, "type": kind, "code": exc.provider_code}})
+            except UpstreamStatus as exc:
+                status = _to_int_status(exc.status)
+                record_error(model, status, exc.detail,
+                             elapsed_ms=int((time.monotonic()-started)*1000))
+                if status == 400 and not _is_content_policy_error(exc.detail):
+                    return self._error(400, exc.detail, "invalid_request_error")
+                msg, etype = friendly_upstream_error(status, exc.detail)
+                return self._error(status, msg, etype)
             except Exception as exc:
                 record_error(model, 502, str(exc)[:200],
                              elapsed_ms=int((time.monotonic()-started)*1000))
@@ -12072,6 +12291,14 @@ class Handler(BaseHTTPRequestHandler):
             msg, kind = _upstream_status_message(exc)
             return self._json(exc.status, {"error": {
                 "message": msg, "type": kind, "code": exc.provider_code}})
+        except UpstreamStatus as exc:
+            status = _to_int_status(exc.status)
+            record_error(model, status, exc.detail,
+                         elapsed_ms=int((time.monotonic()-started)*1000))
+            if status == 400 and not _is_content_policy_error(exc.detail):
+                return self._error(400, exc.detail, "invalid_request_error")
+            msg, etype = friendly_upstream_error(status, exc.detail)
+            return self._error(status, msg, etype)
         except Exception as exc:
             if (not payload.get("tools")) and ("4001" in str(exc)) and self._cdp_bridge_available():
                 log("solo: HTTP 4001 fallback -> Track 1 (ahaIpc/cdp) model=%s" % model)
@@ -12770,6 +12997,14 @@ class Handler(BaseHTTPRequestHandler):
             holder["account"] = account
         except TerminalProviderError as exc:
             return self._terminal_provider_error(exc, model, t_start)
+        except UpstreamStatus as exc:
+            status = _to_int_status(exc.status)
+            record_error(model, status, exc.detail,
+                         elapsed_ms=int((time.time() - t_start) * 1000))
+            if status == 400 and not _is_content_policy_error(exc.detail):
+                return self._error(400, exc.detail, "invalid_request_error")
+            msg, etype = friendly_upstream_error(status, exc.detail)
+            return self._error(status, msg, etype)
         except QuotaBlocked as exc:
             record_error(model, 429, exc.message[:200],
                          elapsed_ms=int((time.time() - t_start) * 1000))
@@ -12976,6 +13211,9 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamStatus as exc:
             status = _to_int_status(exc.status)
             record_error(model, status, exc.detail, elapsed_ms=int((time.time() - t_start) * 1000))
+            if _is_content_policy_error(exc.detail):
+                msg, etype = friendly_upstream_error(status, exc.detail)
+                return self._error(status, msg, etype)
             return self._error(status, exc.detail, "invalid_request_error" if status == 400 else "upstream_error")
         except QuotaBlocked as exc:
             record_error(model, 429, exc.message[:200],
@@ -13497,6 +13735,14 @@ class Handler(BaseHTTPRequestHandler):
             self.realm_reason = usage_ctx.get("realm_reason") or ""
         except TerminalProviderError as exc:
             return self._terminal_provider_error(exc, model, t_start)
+        except UpstreamStatus as exc:
+            status = _to_int_status(exc.status)
+            record_error(model, status, exc.detail,
+                         elapsed_ms=int((time.time() - t_start) * 1000))
+            if status == 400 and not _is_content_policy_error(exc.detail):
+                return self._error(400, exc.detail, "invalid_request_error")
+            msg, etype = friendly_upstream_error(status, exc.detail)
+            return self._error(status, msg, etype)
         except QuotaBlocked as exc:
             record_error(model, 429, exc.message[:200],
                          elapsed_ms=int((time.time() - t_start) * 1000))

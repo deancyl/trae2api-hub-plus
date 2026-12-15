@@ -1,3 +1,22 @@
+## [1.14.3] - 2026-12-16
+
+### 修复：根治 `v5/generate` 长历史失忆、SOLO 上下文预算死锁与全链路内容安全审核拦截（0 重试 / 0 冷却 / 400 秒返）
+
+**三大根因与全链路同类问题排查**：
+
+1. **`v5/generate` 长历史失忆（`raw_rules` 被服务端静默丢弃）**：
+   - `build_v5_request()` 新建/重建上下文时此前将历史与工具输出塞进 `raw_rules/CONVERSATION_HISTORY.md`（上限 120KB），Trae CN 服务端会静默丢弃超大 `raw_rules`，导致 `prompt_tokens` 骤降至 ~19K、模型完全失忆并幻觉错误 `session_id`；
+   - 现改为与 `v3/create_agent_task` 一致的架构：通过 `_format_history_epoch()` 直接内联到 `input.user_message.messages[0].text_content`，不再写入 `CONVERSATION_HISTORY.md`，兼顾不丢历史与 KV-Cache 前缀稳定性。
+2. **SOLO 托管上下文预算死锁与多入口吞掉 `UpstreamStatus(400)`**：
+   - 此前对已由 `v5/generate` / `v3/create_agent_task` 压缩托管的长会话仍用压缩前的原始全量历史触发 `enforce_model_context` 400 死锁（连 `/compact` 也被拒）；现为 `open_v5_chat()` / `open_v3_agent_chat()` 全部出站分支增加 `before_send(body)` 回调，按**实际发往上游的压缩/增量体**校验预算（绕过 v5 的图片/关闭场景仍保持选号前校验）；
+   - 排查并补齐 `_handle_agent_solo`、Anthropic `/v1/messages`（`_handle_anthropic`）、`/v1/chat/completions`（`do_POST`）缺失 `except UpstreamStatus` 导致 400 被吞成 502 的同类 Bug。
+3. **全链路内容安全审核拦截（`input_sensitive_content` / `content_filter` / `content_policy_rejected`）统一 0 重试、0 账号冷却、0 换号轮换、400 秒返**：
+   - 覆盖 `v5/generate`、`v3/create_agent_task`、`v3/llm_utils_chat`、`llm_raw_chat` 全部 4 条上游传输链路及流式/非流式 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/agent/solo` 全部入口；
+   - 修复 `trae_error_status()`、`trae_client._http_error()`、`trae_exc_code_detail()` 丢弃 `input_sensitive_content` 标签、`iter_inner_sse()` 静默吞无 `event: error` 头的错误帧、`open_v3_agent_chat()` Max 降级重试仍翻转 `alt_agent`、以及 `v3/llm_utils_chat` HTTP 400 泄漏为 502 等 6 处同类漏网缺陷，统一 2048 字节响应嗅探窗口。
+
+**验证**：
+- `test_v5_client.py` 扩展至 71 项专项回归；全量离线回归 **507/507 PASS** + `check_clean_checkout.py` 通过。
+
 ## [1.14.2] - 2026-12-15
 
 ### 修复：全链路工具调用参数流式合并与并行槽位防串台（彻底根治命令前半段截断 / 丢 `cmd`）
