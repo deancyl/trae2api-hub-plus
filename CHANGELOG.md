@@ -1,3 +1,17 @@
+## [1.13.17] - 2026-12-15
+
+### 修复与优化
+
+- **修复 `v3/create_agent_task` 多轮读代码时「金鱼记忆 / 反复重读同一文件」问题**：
+  - 根因：排查 `DeepSeek-V4.1-Flash` 长线程发现，`_format_history_bootstrap()` 此前将每条 `Tool(...)` 输出硬截断在 `2,000` 字符（导致 6KB~11KB 的代码读取结果在下一轮全部被腰斩），且 `v3/create_agent_task` 内联上下文上限仅 `28,000` 字符并在 `raw_rules` 中重复塞入了一份 `48KB` 的 `CONVERSATION_HISTORY.md`，造成模型每轮以为刚接手任务而反复重读相同文件。
+  - 修复：
+    - `_format_history_bootstrap()` 区分近期工作窗口（最近 12 条消息）：单条工具输出保留上限由 `2,000` 提升至 `16,000` 字符、工具参数保留至 `2,400` 字符，早期历史保持紧凑（`1,500` 字符）；
+    - `build_v3_agent_request()` 将内联上下文预算由 `28,000` 提升至 `120,000` 字符，移除 `raw_rules` 中冗余重复的 `CONVERSATION_HISTORY.md`（节省大量无效输入 token），并在续传提示中明确要求直接基于最新工具输出推进、禁止重读已完整展示的未改文件。
+
+### 验证
+
+- `test_v5_client`（32/32 OK，新增 `test_v3_agent_preserves_full_recent_tool_outputs_without_duplicate_raw_rules`）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.16] - 2026-12-15
 
 ### 修复

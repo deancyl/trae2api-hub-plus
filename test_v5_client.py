@@ -911,6 +911,28 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             "max_output_tokens": 4000,
         })
 
+    def test_v3_agent_preserves_full_recent_tool_outputs_without_duplicate_raw_rules(self):
+        """Recent tool outputs (>2000 chars, e.g. 8KB file reads) must NOT be truncated at 2000 chars,
+        and v3/create_agent_task must not duplicate CONVERSATION_HISTORY.md in raw_rules."""
+        long_file = ("line_data_1234567890\n" * 350) + "TAIL_MARKER_LINE_END"
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "Optimize world3d.gd"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c_read", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"cat world3d.gd"}'}},
+                ]},
+                {"role": "tool", "tool_call_id": "c_read", "content": long_file},
+            ],
+        }
+        body, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "deepseek-v4.1-flash", session_key="rwr-read", store=self.store,
+        )
+        ui_prompt = json.loads(body["render_context"]["variables"])["user_input"]
+        self.assertIn("TAIL_MARKER_LINE_END", ui_prompt, "recent 7KB tool output must not be truncated at 2000 chars")
+        raw_rule_paths = [r.get("file_path") for r in (body.get("raw_rules") or [])]
+        self.assertNotIn("CONVERSATION_HISTORY.md", raw_rule_paths, "history must not be duplicated in raw_rules")
+
 
 if __name__ == "__main__":
     unittest.main()

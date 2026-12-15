@@ -319,14 +319,19 @@ def _first_user_preview(turns, max_chars=240):
     return ""
 
 
-def _format_history_bootstrap(turns, max_chars=60000):
+def _format_history_bootstrap(turns, max_chars=60000, recent_tool_max=16000, recent_window=12):
     """Compress prior turns into a concise transcript block for stateless recovery.
 
-    Always preserves the root user goal at the top when truncating long threads.
+    Always preserves the root user goal at the top when truncating long threads,
+    and retains full recent tool outputs (up to recent_tool_max chars) for the
+    active working window so the model does not re-read the same files in a loop.
     """
     lines = []
     first_user_line = ""
-    for msg in turns:
+    total_turns = len(turns)
+    recent_start = max(0, total_turns - max(1, int(recent_window)))
+    for idx, msg in enumerate(turns):
+        is_recent = idx >= recent_start
         role = str(msg.get("role") or "user").strip().lower()
         if role == "assistant":
             txt = _extract_text_content(msg.get("content")).strip()
@@ -339,11 +344,15 @@ def _format_history_bootstrap(turns, max_chars=60000):
                 fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
                 tc_name = fn.get("name") or tc.get("name") or "tool"
                 tc_args = fn.get("arguments") or "{}"
-                lines.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", str(tc_args)[:800]))
+                arg_cap = 2400 if is_recent else 600
+                lines.append("Assistant [tool_call %s(%s)]: %s" % (tc_name, tc.get("id") or "", str(tc_args)[:arg_cap]))
         elif role == "tool":
             tc_id = msg.get("tool_call_id") or ""
             txt = _extract_text_content(msg.get("content")).strip()
-            lines.append("Tool(%s): %s" % (tc_id, txt[:2000]))
+            out_cap = recent_tool_max if is_recent else 1500
+            if len(txt) > out_cap:
+                txt = txt[:out_cap] + "\n...(tool output truncated)..."
+            lines.append("Tool(%s): %s" % (tc_id, txt))
         else:
             txt = _extract_text_content(msg.get("content")).strip()
             if txt:
@@ -1243,17 +1252,10 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
     elif last_role == "user":
-        prior = _format_history_bootstrap(turns[:-1], max_chars=48000)
-        if prior:
-            raw_rules.append({
-                "file_path": "CONVERSATION_HISTORY.md",
-                "content": "Prior conversation context (continue seamlessly from here):\n\n" + prior,
-                "rule_type": "always_apply",
-            })
+        inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=120000, recent_tool_max=16000, recent_window=12)
         latest_user = _extract_text_content(turns[-1].get("content")) or "Continue."
         billing_title = latest_user[:240]
-        if prior:
-            inline_ctx = _format_history_bootstrap(turns[:-1], max_chars=24000)
+        if inline_ctx:
             user_txt = (
                 "## Prior Conversation Context\n\n"
                 + inline_ctx
@@ -1263,18 +1265,12 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         else:
             user_txt = latest_user
     else:
-        prior = _format_history_bootstrap(turns, max_chars=48000)
-        raw_rules.append({
-            "file_path": "CONVERSATION_HISTORY.md",
-            "content": "Prior conversation and latest tool outputs:\n\n" + prior,
-            "rule_type": "always_apply",
-        })
-        inline_ctx = _format_history_bootstrap(turns, max_chars=28000)
+        inline_ctx = _format_history_bootstrap(turns, max_chars=120000, recent_tool_max=16000, recent_window=12)
         billing_title = _first_user_preview(turns, max_chars=240) or "Continue task"
         user_txt = (
             "## Prior Conversation & Latest Tool Outputs\n\n"
             + inline_ctx
-            + "\n\nContinue the task above based on the latest tool outputs."
+            + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
         )
 
     if agent_type == "solo_agent_remote" and caps is not None:
