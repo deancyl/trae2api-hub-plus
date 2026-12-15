@@ -306,6 +306,63 @@ def _split_system_and_turns(messages):
     return "\n\n".join(sys_parts), turns
 
 
+_EFFORT_CANONICAL = {
+    "none": "none", "off": "none", "disabled": "none", "minimal": "low",
+    "light": "low", "low": "low",
+    "medium": "medium", "med": "medium", "balanced": "medium",
+    "high": "high",
+    "xhigh": "extra_high", "extra_high": "extra_high", "ultra": "extra_high", "max": "extra_high",
+}
+
+
+def extract_normalized_effort(payload):
+    """Extract and normalize Codex/OpenAI reasoning effort for Trae CN Agent requests."""
+    if not isinstance(payload, dict):
+        return ""
+    raw = payload.get("reasoning_effort")
+    if not raw and isinstance(payload.get("reasoning"), dict):
+        raw = payload["reasoning"].get("effort")
+    if not raw and isinstance(payload.get("thinking"), dict):
+        raw = payload["thinking"].get("effort") or payload["thinking"].get("level")
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    return _EFFORT_CANONICAL.get(s, s)
+
+
+def format_upstream_error_message(obj, default_msg="upstream error"):
+    """Format an upstream Trae SSE error dict, enriching empty 4031 quota messages from extra JSON."""
+    if not isinstance(obj, dict):
+        return str(obj or default_msg)
+    code = obj.get("code")
+    msg = str(obj.get("message") or obj.get("msg") or "").strip()
+    if not msg and str(code) == "4031":
+        extra_info = {}
+        raw_extra = obj.get("extra")
+        if isinstance(raw_extra, str) and raw_extra.strip():
+            try:
+                extra_info = json.loads(raw_extra)
+            except Exception:
+                extra_info = {}
+        elif isinstance(raw_extra, dict):
+            extra_info = raw_extra
+        rule = str(extra_info.get("hit_rule") or "day").strip()
+        act_id = str(extra_info.get("activity_id") or "").strip()
+        reset_hint = ""
+        nf = extra_info.get("next_flash")
+        if isinstance(nf, (int, float)) and nf > 1_000_000_000:
+            try:
+                ts = nf / 1000.0 if nf > 10_000_000_000 else float(nf)
+                reset_hint = "，预计 %s 重置" % time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+            except Exception:
+                pass
+        act_hint = ("，活动: %s" % act_id) if act_id else ""
+        msg = "当前模型免费活动额度已达上限（规则: %s%s%s），请切换其他模型或稍后重试" % (rule, act_hint, reset_hint)
+    if not msg:
+        msg = str(obj.get("error") or default_msg)
+    return msg
+
+
 def _first_user_preview(turns, max_chars=240):
     """Extract the root user task/goal preview for billing display & context anchoring."""
     for msg in turns or []:
@@ -613,7 +670,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     if len(turns) == 1 and last_role == "user":
         user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
     elif last_role == "user":
-        prior = _format_history_bootstrap(turns[:-1])
+        prior = _format_history_bootstrap(turns[:-1], max_chars=120000, recent_tool_max=16000, recent_window=12)
         if prior:
             raw_rules.append({
                 "file_path": "CONVERSATION_HISTORY.md",
@@ -623,7 +680,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
     else:
         # Rare stateless call ending in tool/assistant without cached context_id
-        prior = _format_history_bootstrap(turns)
+        prior = _format_history_bootstrap(turns, max_chars=120000, recent_tool_max=16000, recent_window=12)
         raw_rules.append({
             "file_path": "CONVERSATION_HISTORY.md",
             "content": "Prior conversation and latest tool outputs:\n\n" + prior,
@@ -955,7 +1012,7 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 if term is not None:
                     raise term
             code = obj.get("code")
-            msg = obj.get("message") or obj.get("msg") or str(obj.get("error") or "v5 error")
+            msg = format_upstream_error_message(obj, default_msg="v5 error")
             if callable(status_mapper):
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
@@ -1166,6 +1223,8 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     ide_ver = str(ide_version or "3.4.36").strip()
     dev_id = str(device_id or "").strip()
 
+    effort_val = extract_normalized_effort(payload)
+
     def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None):
         msg_preview = str(billing_title or user_txt).strip() or "Continue."
         body = {
@@ -1188,6 +1247,9 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
                 "variables": json.dumps({"user_input": user_txt}, ensure_ascii=False),
             },
         }
+        if effort_val:
+            body["reasoning_effort"] = effort_val
+            body["reasoning_effort_level"] = effort_val
         if history_ids:
             body["history_id_list"] = list(history_ids)
         if raw_rules:
@@ -1291,7 +1353,7 @@ class V3AgentStreamResponse:
     is_v3_agent = True
 
     def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None,
-                 account=None, client_meta=None, timeout=180):
+                 account=None, client_meta=None, timeout=180, request_body=None):
         self.raw_resp = raw_resp
         self.state = state
         self.full_to_orig = full_to_orig or {}
@@ -1300,6 +1362,7 @@ class V3AgentStreamResponse:
         self.account = account
         self.client_meta = client_meta
         self.timeout = timeout
+        self.request_body = request_body
 
     def close(self):
         try:
@@ -1382,12 +1445,43 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
             raw_resp = urllib.request.urlopen(req2, timeout=timeout)
             _remember_v5_agent_type(model_key, alt_agent)
             state, full_to_orig, meta = state2, full_to_orig2, meta2
+            body = body2
         else:
             raise
     return V3AgentStreamResponse(
         raw_resp, state, full_to_orig, meta.get("turn_count", 0),
-        store=used_store, account=account, client_meta=client_meta, timeout=timeout,
+        store=used_store, account=account, client_meta=client_meta,
+        timeout=timeout, request_body=body,
     )
+
+
+def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, client_meta=None, timeout=180):
+    """Auto-reply when v3/create_agent_task only called Trae-internal tools (e.g. ExperienceRecall)."""
+    cont_body = json.loads(json.dumps(orig_body, ensure_ascii=False))
+    new_cid = uuid.uuid4().hex[:24]
+    cont_body["conversation_id"] = new_cid
+    cont_body["session_id"] = new_cid
+    cont_body.pop("history_id_list", None)
+    names = ", ".join(sorted({s.get("name") or s.get("mapped_name") or "internal_tool" for s in internal_slots.values()}))
+    note = (
+        "\n\n[System Note]: The internal tool(s) (%s) are unavailable in this environment. "
+        "Do NOT call them again. Proceed directly using the user's provided MCP tools or answer directly."
+    ) % names
+    rc = cont_body.get("render_context") if isinstance(cont_body.get("render_context"), dict) else {}
+    raw_vars = rc.get("variables")
+    vars_dict = {}
+    if isinstance(raw_vars, str) and raw_vars.strip():
+        try:
+            vars_dict = json.loads(raw_vars)
+        except Exception:
+            vars_dict = {}
+    vars_dict["user_input"] = str(vars_dict.get("user_input") or "") + note
+    rc["variables"] = json.dumps(vars_dict, ensure_ascii=False)
+    cont_body["render_context"] = rc
+    data = json.dumps(cont_body, ensure_ascii=False).encode("utf-8")
+    headers = build_v3_agent_headers(account, client_meta=client_meta)
+    req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
+    return urllib.request.urlopen(req, timeout=timeout), cont_body
 
 
 def _merge_v3_tool_args(dst, delta):
@@ -1477,31 +1571,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 if term is not None:
                     raise term
             code = obj.get("code")
-            msg = str(obj.get("message") or obj.get("msg") or "").strip()
-            if not msg and str(code) == "4031":
-                extra_info = {}
-                raw_extra = obj.get("extra")
-                if isinstance(raw_extra, str) and raw_extra.strip():
-                    try:
-                        extra_info = json.loads(raw_extra)
-                    except Exception:
-                        extra_info = {}
-                elif isinstance(raw_extra, dict):
-                    extra_info = raw_extra
-                rule = str(extra_info.get("hit_rule") or "day").strip()
-                act_id = str(extra_info.get("activity_id") or "").strip()
-                reset_hint = ""
-                nf = extra_info.get("next_flash")
-                if isinstance(nf, (int, float)) and nf > 1_000_000_000:
-                    try:
-                        ts = nf / 1000.0 if nf > 10_000_000_000 else float(nf)
-                        reset_hint = "，预计 %s 重置" % time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
-                    except Exception:
-                        pass
-                act_hint = ("，活动: %s" % act_id) if act_id else ""
-                msg = "当前模型免费活动额度已达上限（规则: %s%s%s），请切换其他模型或稍后重试" % (rule, act_hint, reset_hint)
-            if not msg:
-                msg = str(obj.get("error") or "v3 agent error")
+            msg = format_upstream_error_message(obj, default_msg="v3 agent error")
             if callable(status_mapper):
                 st, _, _ = status_mapper(code, msg)
                 raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
@@ -1581,6 +1651,46 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             if fr:
                 finish_reason = fr
             break
+
+    # If model only called Trae-internal tools (e.g. ExperienceRecall) not in Codex's tool list,
+    # transparently auto-continue up to 2 hops without leaking unknown tool names to Codex.
+    if (
+        tool_slots
+        and full_to_orig
+        and getattr(v3_resp, "account", None) is not None
+        and isinstance(getattr(v3_resp, "request_body", None), dict)
+        and getattr(v3_resp, "_internal_hops", 0) < 2
+    ):
+        all_internal = all(
+            (slot.get("mapped_name") or "") not in full_to_orig
+            and (slot.get("name") or "") not in full_to_orig.values()
+            for slot in tool_slots.values()
+        )
+        if all_internal:
+            cont_raw, cont_body = _open_v3_agent_internal_continuation(
+                v3_resp.account, v3_resp.request_body, tool_slots,
+                client_meta=getattr(v3_resp, "client_meta", None),
+                timeout=getattr(v3_resp, "timeout", 180),
+            )
+            cont_resp = V3AgentStreamResponse(
+                cont_raw, state, full_to_orig, turn_count, store=store,
+                account=v3_resp.account,
+                client_meta=getattr(v3_resp, "client_meta", None),
+                timeout=getattr(v3_resp, "timeout", 180),
+                request_body=cont_body,
+            )
+            cont_resp._internal_hops = getattr(v3_resp, "_internal_hops", 0) + 1
+            try:
+                yield from iter_v3_agent_deltas(
+                    cont_resp,
+                    terminal_checker=terminal_checker,
+                    status_mapper=status_mapper,
+                    upstream_error_cls=upstream_error_cls,
+                    invalid_args_cls=invalid_args_cls,
+                )
+            finally:
+                cont_resp.close()
+            return
 
     # Persist updated session history for subsequent user follow-ups
     if state is not None and state.history_id_list and store is not None:

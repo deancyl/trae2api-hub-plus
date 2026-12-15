@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.13.17"
+VERSION = "1.13.18"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6998,7 +6998,11 @@ def _solo_deltas(resp):
             raise terminal
         if event.get("code") not in (None, 0, "0") or event.get("error"):
             code = event.get("code")
-            message = event.get("message") or event.get("msg") or event.get("error") or ""
+            try:
+                import trae_v5_client as _v5c
+                message = _v5c.format_upstream_error_message(event, default_msg="")
+            except Exception:
+                message = event.get("message") or event.get("msg") or event.get("error") or ""
             status, _, _ = trae_error_status(code, message)
             raise UpstreamStatus(status, "solo error %s: %s" % (code, message))
         delta = {}

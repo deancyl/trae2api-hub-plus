@@ -1,3 +1,21 @@
+## [1.13.18] - 2026-12-15
+
+### 同类问题全链路对齐与思考档位透传
+
+- **打通 Codex 思考强度（`low / medium / high / xhigh`）向 `v3/create_agent_task` 透传**：
+  - 根因：此前 `trae_v5_client.py` 未提取和下发 `payload.get("reasoning_effort")`，导致在 Codex 桌面端切换「低/中/高/极高」思考档位时实际上全部回落为 Trae 服务端默认档位。
+  - 修复：新增 `extract_normalized_effort()`（将 Codex `xhigh/ultra/max` 归一为 `extra_high`、`low/medium/high/none` 标准映射），并同步写入 `CreateAgentTaskRequest.reasoning_effort` 与 `reasoning_effort_level`（已通过服务端 Go 类型校验实测确认）。
+- **三路传输统一 `4031` 额度解析**（`v5/generate`、`v3/create_agent_task`、`v3/llm_utils_chat`）：
+  - 抽取公共 `format_upstream_error_message()`，确保无论走哪条上游链路，遇到 Trae `4031`（空 `message` + `extra` JSON）均统一映射为 HTTP 429 并展示中文配额规则与预计重置时间。
+- **`v3/create_agent_task` 补齐 Trae 内置工具透明拦截续传（如 `ExperienceRecall`）**：
+  - 与 `iter_v5_deltas()` 1:1 对齐：当 `Kuka-T` / `solo_agent_remote` 仅调用未暴露给 Codex 的 Trae 内置工具时，`iter_v3_agent_deltas()` 最多自动透明续传 2 跳并引导模型改调用户 MCP 工具，防止向 Codex 泄漏未知工具名导致报错。
+- **`v5/generate` 无状态恢复同步升级至 120KB 预算与 16KB 近期工具输出保留**：
+  - `build_v5_request()` 的无状态引导同步使用 `max_chars=120000, recent_tool_max=16000, recent_window=12`，避免 `v5/generate` 节点切换或重启恢复后同样触发「重读文件/丢失根目标」。
+
+### 验证
+
+- `test_v5_client`（36/36 OK，新增 4 项全链路对齐与思考档位透传单测）、`test_issue_solo_images`（6/6 OK）、`test_issue_desktop`（12/12 OK）、`test_issue_solo_groups`（27/27 OK）、`_test_trae`（253/253 PASS）。
+
 ## [1.13.17] - 2026-12-15
 
 ### 修复与优化

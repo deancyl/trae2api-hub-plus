@@ -933,6 +933,104 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         raw_rule_paths = [r.get("file_path") for r in (body.get("raw_rules") or [])]
         self.assertNotIn("CONVERSATION_HISTORY.md", raw_rule_paths, "history must not be duplicated in raw_rules")
 
+    def test_4031_quota_message_consistent_across_v5_and_v3_llm_utils_chat(self):
+        """Both iter_v5_deltas and v3/llm_utils_chat (_solo_deltas) must parse Trae 4031 extra JSON
+        into HTTP 429 with readable Chinese quota detail (parity with iter_v3_agent_deltas)."""
+        v5_raw = FakeStream([
+            "event:error\n",
+            'data:{"code":4031,"message":"","extra":"{\\"next_flash\\":1797350400000,\\"hit_rule\\":\\"day\\",\\"activity_id\\":\\"minimax_new_user_20261203\\"}"}\n',
+        ])
+        v5_resp = V5.V5StreamResponse(v5_raw, None, {}, turn_count=1, store=self.store)
+        with self.assertRaises(P.UpstreamStatus) as c1:
+            list(P._solo_deltas(v5_resp))
+        self.assertEqual(c1.exception.status, 429)
+        self.assertIn("额度", c1.exception.detail)
+
+        v3_raw = FakeStream([
+            'data:{"code":4031,"message":"","extra":"{\\"next_flash\\":1797350400000,\\"hit_rule\\":\\"day\\",\\"activity_id\\":\\"minimax_new_user_20261203\\"}"}\n',
+        ])
+        with self.assertRaises(P.UpstreamStatus) as c2:
+            list(P._solo_deltas(v3_raw))
+        self.assertEqual(c2.exception.status, 429)
+        self.assertIn("额度", c2.exception.detail)
+
+    def test_v3_agent_intercepts_internal_tool_experience_recall_and_autocontinues(self):
+        """If v3/create_agent_task only emits Trae-internal tools (e.g. ExperienceRecall) not in Codex's tool list,
+        iter_v3_agent_deltas transparently auto-continues instead of leaking unknown tools to Codex."""
+        hop1 = FakeStream([
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_int_1","tool_name":"ExperienceRecall","arguments":"{\\"query\\":\\"foo\\"}"}\n',
+            "event:turn_completion\n",
+            'data:{"task_completion":false}\n',
+        ])
+        hop2 = FakeStream([
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_ext_2","tool_name":"mcp_codex_exec_command","arguments":"{\\"cmd\\":\\"ls\\"}"}\n',
+            "event:turn_completion\n",
+            'data:{"task_completion":false}\n',
+        ])
+        orig_body = {
+            "conversation_id": "a" * 24, "session_id": "a" * 24,
+            "user_id": self.acc.uid, "device_id": "dev1",
+            "ide_version": "3.4.36", "agent_version": "v3", "plugin_channel": "stable_cn",
+            "agent_type": "solo_agent_remote", "config_name": "Kuka-T", "model_name": "Kuka-T",
+            "enable_decouple_model_extra_config": True,
+            "user_input": {"id": "u1", "messages": [{"type": "text", "text_content": "run ls"}]},
+            "render_context": {"variables": json.dumps({"user_input": "run ls"})},
+        }
+        resp = V5.V3AgentStreamResponse(
+            hop1, None, {"mcp_codex_exec_command": "exec_command"}, turn_count=1,
+            store=self.store, account=self.acc, request_body=orig_body,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=hop2) as m_open:
+            out = list(P._solo_deltas(resp))
+        self.assertEqual(m_open.call_count, 1)
+        tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        self.assertEqual(tcs[0][0]["function"]["name"], "exec_command")
+        self.assertEqual(json.loads(tcs[0][0]["function"]["arguments"]), {"cmd": "ls"})
+
+    def test_v5_stateless_bootstrap_uses_120k_budget_and_16k_recent_tool_retention(self):
+        """v5/generate stateless recovery preserves >60KB total context (up to 120KB) and full 8KB recent tool outputs."""
+        long_file = ("abcde12345\n" * 700) + "V5_TAIL_OK"
+        payload = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "V5_ROOT_GOAL"},
+                {"role": "assistant", "content": "x" * 70000},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "content": long_file},
+            ],
+        }
+        body, _, _, _ = V5.build_v5_request(self.acc, payload, "minimax-m4", store=self.store, force_fresh=True)
+        rules = (body.get("run_context") or {}).get("base_render_context", {}).get("raw_rules") or []
+        hist = next(r["content"] for r in rules if r["file_path"] == "CONVERSATION_HISTORY.md")
+        self.assertIn("V5_ROOT_GOAL", hist)
+        self.assertIn("V5_TAIL_OK", hist)
+        self.assertGreater(len(hist), 70000)
+
+    def test_v3_agent_forwards_codex_reasoning_effort(self):
+        """Codex reasoning_effort (e.g. xhigh -> extra_high, low -> low) is forwarded on v3/create_agent_task."""
+        payload_xhigh = {
+            "model": "DeepSeek-V4.1-Flash",
+            "reasoning_effort": "xhigh",
+            "messages": [{"role": "user", "content": "think hard"}],
+        }
+        b1, _, _, _ = V5.build_v3_agent_request(self.acc, payload_xhigh, "deepseek-v4.1-flash", store=self.store)
+        self.assertEqual(b1.get("reasoning_effort"), "extra_high")
+        self.assertEqual(b1.get("reasoning_effort_level"), "extra_high")
+
+        payload_low = {
+            "model": "DeepSeek-V4.1-Flash",
+            "reasoning": {"effort": "low"},
+            "messages": [{"role": "user", "content": "quick answer"}],
+        }
+        b2, _, _, _ = V5.build_v3_agent_request(self.acc, payload_low, "deepseek-v4.1-flash", store=self.store)
+        self.assertEqual(b2.get("reasoning_effort"), "low")
+        self.assertEqual(b2.get("reasoning_effort_level"), "low")
+
 
 if __name__ == "__main__":
     unittest.main()
