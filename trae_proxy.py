@@ -31,6 +31,7 @@ trae_client 存在时优先使用它（协议客户端），缺失时回落到�
 """
 import argparse
 import base64
+import gc
 import hashlib
 import http.client
 import io
@@ -90,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.6"
+VERSION = "1.14.7"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -700,7 +701,7 @@ def _read_exact(rfile, length):
                           % (length, len(buf)))
         buf.extend(chunk)
         remaining -= len(chunk)
-    return bytes(buf)
+    return buf
 
 
 def _read_chunked_body(rfile, limit):
@@ -740,7 +741,7 @@ def _read_chunked_body(rfile, limit):
         crlf = _read_exact(rfile, 2)
         if crlf != b"\r\n":
             raise BadJSON("missing CRLF after chunk data")
-    return bytes(buf)
+    return buf
 
 
 def _decompress_zlib_limited(raw, wbits, limit, label, allow_concat=False):
@@ -788,7 +789,7 @@ def _decompress_zlib_limited(raw, wbits, limit, label, allow_concat=False):
         if not allow_concat:
             raise BadJSON("trailing garbage after %s body" % label)
         pending = leftover
-    return bytes(out)
+    return out
 
 
 def _decompress_zstd(raw, limit):
@@ -823,8 +824,8 @@ def _decompress_zstd(raw, limit):
                 pending = unused + (
                     bytes(view[next_offset:]) if next_offset < len(view) else b""
                 )
-            return bytes(out)
-        except (BodyTooLarge, BadJSON):
+            return out
+        except (BodyTooLarge, BadJSON, MemoryError):
             raise
         except Exception as exc:
             raise BadJSON("zstd decompression failed: %s" % exc)
@@ -856,8 +857,8 @@ def _decompress_zstd(raw, limit):
                     if not dec.eof:
                         raise BadJSON("truncated zstd body")
                     pending = dec.unused_data or b""
-            return bytes(out)
-        except (BodyTooLarge, BadJSON):
+            return out
+        except (BodyTooLarge, BadJSON, MemoryError):
             raise
         except Exception as exc:
             raise BadJSON("zstd decompression failed: %s" % exc)
@@ -880,8 +881,8 @@ def _decompress_zstd(raw, limit):
                     raise BodyTooLarge(len(out))
             if dec.needs_input:
                 raise BadJSON("truncated zstd body")
-            return bytes(out)
-        except (BodyTooLarge, BadJSON):
+            return out
+        except (BodyTooLarge, BadJSON, MemoryError):
             raise
         except Exception as exc:
             raise BadJSON("zstd decompression failed: %s" % exc)
@@ -934,8 +935,8 @@ def _decompress_brotli(raw, limit):
                     break
         if hasattr(dec, "is_finished") and not dec.is_finished():
             raise BadJSON("truncated br body")
-        return bytes(out)
-    except (BodyTooLarge, BadJSON):
+        return out
+    except (BodyTooLarge, BadJSON, MemoryError):
         raise
     except Exception as exc:
         raise BadJSON("brotli decompression failed: %s" % exc)
@@ -983,6 +984,73 @@ def _decompress_body(raw, encodings, limit):
         else:
             raise UnsupportedEncoding(enc, "unsupported Content-Encoding: %s" % enc)
     return data
+
+
+_LARGE_JSON_FASTPATH_BYTES = 1024 * 1024  # 1MB+ payloads avoid UCS-4 str peak
+_ASCII_WHITESPACE_BYTES = frozenset((9, 10, 11, 12, 13, 32))
+
+
+def _is_blank_bytes(raw):
+    """Return True if raw bytes/bytearray is empty or ASCII whitespace without copying."""
+    if not raw:
+        return True
+    if raw[0] not in _ASCII_WHITESPACE_BYTES or raw[-1] not in _ASCII_WHITESPACE_BYTES:
+        return False
+    return not raw.strip()
+
+
+def _parse_json_bytes(raw):
+    """Parse UTF-8 JSON bytes/bytearray with low peak memory.
+
+    For >=1MB payloads (e.g. multimodal Codex threads with base64 images + emoji),
+    prefer optional C/Rust UTF-8 byte parsers (orjson/ujson) to avoid Python's
+    PEP 393 UCS-4 (4x) string explosion, and release `raw` before stdlib `json.loads`.
+    Never wraps `MemoryError` into `BadJSON`.
+    """
+    raw_len = len(raw)
+    magic = bytes(raw[:8]).hex()
+    if raw_len >= _LARGE_JSON_FASTPATH_BYTES:
+        buf = raw[3:] if raw[:3] == b"\xef\xbb\xbf" else raw
+        for mod_name in ("orjson", "ujson"):
+            try:
+                mod = __import__(mod_name)
+            except Exception:
+                continue
+            try:
+                return mod.loads(buf)
+            except MemoryError:
+                raise
+            except ValueError as exc:
+                raise BadJSON("json syntax error (%s): %s (bytes=%d, magic=%s)"
+                              % (mod_name, exc, raw_len, magic))
+            except TypeError:
+                # Some ujson versions require immutable bytes rather than bytearray.
+                try:
+                    return mod.loads(bytes(buf))
+                except MemoryError:
+                    raise
+                except ValueError as exc:
+                    raise BadJSON("json syntax error (%s): %s (bytes=%d, magic=%s)"
+                                  % (mod_name, exc, raw_len, magic))
+    try:
+        text = raw.decode("utf-8-sig")
+    except MemoryError:
+        raise
+    except UnicodeDecodeError as exc:
+        raise BadJSON("utf-8 decode error (%s, bytes=%d, magic=%s)"
+                      % (exc.reason, raw_len, magic))
+    if isinstance(raw, bytearray):
+        raw.clear()
+    raw = None
+    try:
+        return json.loads(text)
+    except MemoryError:
+        raise
+    except json.JSONDecodeError as exc:
+        raise BadJSON("json syntax error at pos %d: %s (bytes=%d, magic=%s)"
+                      % (exc.pos, exc.msg, raw_len, magic))
+    except Exception as exc:
+        raise BadJSON("json parse error: %s" % type(exc).__name__)
 
 
 class UpstreamStatus(Exception):
@@ -12638,7 +12706,7 @@ class Handler(BaseHTTPRequestHandler):
 
             if content_encodings:
                 raw = _decompress_body(raw, content_encodings, limit)
-        except (BodyTooLarge, UnsupportedEncoding, BadJSON):
+        except (BodyTooLarge, UnsupportedEncoding, BadJSON, MemoryError):
             self.close_connection = True
             raise
         except OSError as exc:
@@ -12648,22 +12716,17 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise BadJSON("body decode error: %s" % type(exc).__name__)
 
-        if not raw or not raw.strip():
+        if _is_blank_bytes(raw):
             return {}
         try:
-            text = raw.decode("utf-8-sig")
-            data = json.loads(text)
-        except UnicodeDecodeError as exc:
+            data = _parse_json_bytes(raw)
+        except (BadJSON, MemoryError):
             self.close_connection = True
-            raise BadJSON("utf-8 decode error (%s, bytes=%d, magic=%s)"
-                          % (exc.reason, len(raw), raw[:8].hex()))
-        except json.JSONDecodeError as exc:
-            self.close_connection = True
-            raise BadJSON("json syntax error at pos %d: %s (bytes=%d, magic=%s)"
-                          % (exc.pos, exc.msg, len(raw), raw[:8].hex()))
-        except Exception as exc:
-            self.close_connection = True
-            raise BadJSON("json parse error: %s" % type(exc).__name__)
+            raise
+        finally:
+            if isinstance(raw, bytearray):
+                raw.clear()
+            raw = None
 
         if isinstance(data, dict):
             return data
@@ -12681,6 +12744,18 @@ class Handler(BaseHTTPRequestHandler):
         req_path = (getattr(self, "path", "") or "").split("?")[0]
         try:
             return self._read_payload(allow_list=allow_list)
+        except MemoryError:
+            gc.collect()
+            self.close_connection = True
+            log("[http] 503 out of memory on %s %s (cl=%s te=%s ce=%s)"
+                % (req_method, req_path, cl, te, ce),
+                level="WARN")
+            self._error(
+                503,
+                "server memory exhausted while parsing request body; please retry",
+                "server_error",
+            )
+            return None
         except BodyTooLarge as exc:
             self.close_connection = True
             log("[http] 413 payload too large on %s %s (cl=%s te=%s ce=%s actual=%d limit=%d)"
@@ -14302,6 +14377,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, result)
 
     def do_POST(self):
+        try:
+            return self._do_POST_inner()
+        except MemoryError:
+            gc.collect()
+            self.close_connection = True
+            req_path = (getattr(self, "path", "") or "").split("?")[0]
+            log("[http] 503 out of memory during POST %s" % req_path, level="WARN")
+            if not getattr(self, "_chunked", False):
+                try:
+                    self._error(
+                        503,
+                        "server memory exhausted while handling request; please retry",
+                        "server_error",
+                    )
+                except Exception:
+                    pass
+
+    def _do_POST_inner(self):
         self._body_consumed = False
         self.realm_used = ""
         self.realm_reason = ""

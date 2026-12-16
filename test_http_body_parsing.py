@@ -335,6 +335,85 @@ class HttpBodyUnitTests(unittest.TestCase):
         self.assertEqual(h._read_payload(), {"ok": True})
         self.assertTrue(h.close_connection)
 
+    def test_memory_error_during_json_parse_returns_503_not_400(self):
+        raw = b'{"model":"MiniMax-M4"}'
+        h = self._make_handler(raw, {"Content-Length": str(len(raw))})
+        recorded = []
+        h._error = lambda code, msg, etype="invalid_request_error": recorded.append((code, msg, etype))
+        with unittest.mock.patch.object(P.json, "loads", side_effect=MemoryError("oom")):
+            res = h._payload_or_error()
+        self.assertIsNone(res)
+        self.assertTrue(h.close_connection)
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0][0], 503)
+        self.assertEqual(recorded[0][2], "server_error")
+        self.assertNotIn("invalid JSON", recorded[0][1])
+
+    def test_memory_error_during_body_read_returns_503_not_400(self):
+        h = self._make_handler(b"", {"Content-Length": "1024"})
+        recorded = []
+        h._error = lambda code, msg, etype="invalid_request_error": recorded.append((code, msg, etype))
+        h.rfile = unittest.mock.MagicMock()
+        h.rfile.read.side_effect = MemoryError("oom read")
+        res = h._payload_or_error()
+        self.assertIsNone(res)
+        self.assertTrue(h.close_connection)
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0][0], 503)
+        self.assertEqual(recorded[0][2], "server_error")
+
+    def test_large_utf8_bom_emoji_payload_parses_via_low_memory_path(self):
+        big_b64 = "A" * (1200 * 1024)
+        payload = {"model": "MiniMax-M4", "note": "中文🎨✅", "img": big_b64}
+        raw = b"\xef\xbb\xbf" + json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        h = self._make_handler(raw, {"Content-Length": str(len(raw))})
+        parsed = h._read_payload()
+        self.assertEqual(parsed["model"], "MiniMax-M4")
+        self.assertEqual(parsed["note"], "中文🎨✅")
+        self.assertEqual(len(parsed["img"]), len(big_b64))
+
+    def test_large_invalid_json_payload_still_raises_bad_json(self):
+        raw = b'{"img":"' + (b"A" * (1200 * 1024))
+        h = self._make_handler(raw, {"Content-Length": str(len(raw))})
+        with self.assertRaises(P.BadJSON):
+            h._read_payload()
+        self.assertTrue(h.close_connection)
+
+    @unittest.skipIf(_zstandard is None, "zstandard not installed")
+    def test_memory_error_during_zstd_decompress_returns_503_not_400(self):
+        zs = _zstd_compress(b'{"ok":true}')
+        h = self._make_handler(zs, {
+            "Content-Length": str(len(zs)),
+            "Content-Encoding": "zstd",
+        })
+        recorded = []
+        h._error = lambda code, msg, etype="invalid_request_error": recorded.append((code, msg, etype))
+        with unittest.mock.patch.object(_zstandard, "ZstdDecompressor", side_effect=MemoryError("oom zstd")):
+            res = h._payload_or_error()
+        self.assertIsNone(res)
+        self.assertTrue(h.close_connection)
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0][0], 503)
+        self.assertEqual(recorded[0][2], "server_error")
+
+    def test_memory_error_during_post_handler_returns_503_not_crash(self):
+        h = self._make_handler(b"{}", {"Content-Length": "2"})
+        h.path = "/v1/responses"
+        recorded = []
+        h._error = lambda code, msg, etype="invalid_request_error": recorded.append((code, msg, etype))
+        h._do_POST_inner = unittest.mock.MagicMock(side_effect=MemoryError("oom post"))
+        h.do_POST()
+        self.assertTrue(h.close_connection)
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0][0], 503)
+        self.assertEqual(recorded[0][2], "server_error")
+
+    def test_is_blank_bytes_fast_path(self):
+        self.assertTrue(P._is_blank_bytes(b""))
+        self.assertTrue(P._is_blank_bytes(bytearray(b"  \r\n\t ")))
+        self.assertFalse(P._is_blank_bytes(bytearray(b'{"a":1}')))
+        self.assertFalse(P._is_blank_bytes(bytearray(b'  {"a":1}  ')))
+
 
 class HttpBodyServerIntegrationTests(unittest.TestCase):
     """End-to-end tests against a real ThreadingHTTPServer on loopback."""

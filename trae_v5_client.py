@@ -1209,6 +1209,11 @@ _V5_STALE_RETRY_CODES = frozenset((400, 404, 410, 500, 502, 503, 504))
 _V5_TRANSIENT_CODES = frozenset((500, 502, 503, 504))
 
 
+def _encode_json_body(obj):
+    """Serialize upstream JSON as pure ASCII bytes to avoid 4x UCS-4 str peak on 50MB+ multimodal payloads."""
+    return json.dumps(obj, ensure_ascii=True).encode("ascii")
+
+
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
                  timeout=180, client_meta=None, store=None, remote_agent_models=None,
                  use_max_mode=False, before_send=None):
@@ -1233,7 +1238,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
     if before_send is not None:
         before_send(body)
     headers = build_v5_headers(account, client_meta=client_meta)
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    data = _encode_json_body(body)
     req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
     def _retry_fresh_on_400(failed_body):
         cur_agent_cfg = ((failed_body.get("run_context") or {}).get("agent") or {})
@@ -1253,7 +1258,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
             headers_std = build_v5_headers(account, client_meta=client_meta)
             req_std = urllib.request.Request(
                 V5_GENERATE_URL,
-                data=json.dumps(body_std, ensure_ascii=False).encode("utf-8"),
+                data=_encode_json_body(body_std),
                 headers=headers_std,
                 method="POST",
             )
@@ -1282,7 +1287,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
         if before_send is not None:
             before_send(body2)
         headers2 = build_v5_headers(account, client_meta=client_meta)
-        data2 = json.dumps(body2, ensure_ascii=False).encode("utf-8")
+        data2 = _encode_json_body(body2)
         req2 = urllib.request.Request(V5_GENERATE_URL, data=data2, headers=headers2, method="POST")
         resp2 = urllib.request.urlopen(req2, timeout=timeout)
         _remember_v5_agent_type(model_key, alt_agent)
@@ -1321,7 +1326,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
             if before_send is not None:
                 before_send(body)
             headers = build_v5_headers(account, client_meta=client_meta)
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            data = _encode_json_body(body)
             req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
             try:
                 raw_resp = urllib.request.urlopen(req, timeout=timeout)
@@ -1374,7 +1379,7 @@ def _open_v5_internal_continuation(account, state, internal_slots, client_meta=N
         },
         "input": {"tool_results": {"results": results}},
     }
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    data = _encode_json_body(body)
     for attempt in range(3):
         headers = build_v5_headers(account, client_meta=client_meta)
         req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
@@ -2005,7 +2010,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
     )
     if before_send is not None:
         before_send(body)
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    data = _encode_json_body(body)
     req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
@@ -2035,7 +2040,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 before_send(body)
             req = urllib.request.Request(
                 V3_AGENT_CREATE_URL,
-                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                data=_encode_json_body(body),
                 headers=headers,
                 method="POST",
             )
@@ -2065,7 +2070,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                     before_send(body_std)
                 req_std = urllib.request.Request(
                     V3_AGENT_CREATE_URL,
-                    data=json.dumps(body_std, ensure_ascii=False).encode("utf-8"),
+                    data=_encode_json_body(body_std),
                     headers=headers_std,
                     method="POST",
                 )
@@ -2104,7 +2109,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 before_send(body2)
             req2 = urllib.request.Request(
                 V3_AGENT_CREATE_URL,
-                data=json.dumps(body2, ensure_ascii=False).encode("utf-8"),
+                data=_encode_json_body(body2),
                 headers=headers2,
                 method="POST",
             )
@@ -2123,7 +2128,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
 
 def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, client_meta=None, timeout=180):
     """Auto-reply when v3/create_agent_task only called Trae-internal tools (e.g. ExperienceRecall)."""
-    cont_body = json.loads(json.dumps(orig_body, ensure_ascii=False))
+    cont_body = dict(orig_body)
     new_cid = uuid.uuid4().hex[:24]
     cont_body["conversation_id"] = new_cid
     cont_body["session_id"] = new_cid
@@ -2133,7 +2138,7 @@ def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, cli
         "\n\n[System Note]: The internal tool(s) (%s) are unavailable in this environment. "
         "Do NOT call them again. Proceed directly using the user's provided MCP tools or answer directly."
     ) % names
-    rc = cont_body.get("render_context") if isinstance(cont_body.get("render_context"), dict) else {}
+    rc = dict(cont_body.get("render_context")) if isinstance(cont_body.get("render_context"), dict) else {}
     raw_vars = rc.get("variables")
     vars_dict = {}
     if isinstance(raw_vars, str) and raw_vars.strip():
@@ -2144,7 +2149,7 @@ def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, cli
     vars_dict["user_input"] = str(vars_dict.get("user_input") or "") + note
     rc["variables"] = json.dumps(vars_dict, ensure_ascii=False)
     cont_body["render_context"] = rc
-    data = json.dumps(cont_body, ensure_ascii=False).encode("utf-8")
+    data = _encode_json_body(cont_body)
     headers = build_v3_agent_headers(account, client_meta=client_meta)
     req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
     return urllib.request.urlopen(req, timeout=timeout), cont_body

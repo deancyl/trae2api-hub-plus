@@ -1,3 +1,27 @@
+## [1.14.7] - 2026-12-16
+
+### 修复：大体积多模态请求体低内存 JSON 解析，且 `MemoryError` 不再误报为 400 `invalid JSON body`
+
+**根因**：当 Codex 长多模态会话（携带多张高分辨率 base64 图片 + 中文/Emoji）单次 POST 达 ~50MB（`cl=50001777`）且宿主机 Windows 虚拟内存提交余量紧张时：
+1. 原 `_read_exact()` 在 `bytearray` 读完后再 `bytes(buf)` 复制一份（+50MB），随后 `raw.decode("utf-8-sig")` 因含 4 字节 Emoji 触发 Python PEP 393 UCS-4 膨胀（~200MB 连续缓冲），解析期间与 `raw`、输出 dict 共存导致单请求峰值飙升至 ~330–450MB，进而触发 `MemoryError`；
+2. 原 `_read_payload()` 的兜底 `except Exception` 将 `MemoryError` 误包装成 `BadJSON("json parse error: MemoryError")` 并返回不可重试的 **HTTP 400 `invalid JSON body`**，直接终止 Codex 当前轮次。
+
+**修复**：
+1. **入站零拷贝与大请求体低内存解析**（`trae_proxy.py`）：
+   - `_read_exact()` / `_read_chunked_body()` 与 5 处 `_decompress_*` 直接返回 `bytearray`，省去整份 50MB `bytes()` 拷贝；
+   - `_read_payload()` 用 O(1) 零拷贝 `_is_blank_bytes()` 替代 `raw.strip()`（消除每请求白白复制 50MB 的隐藏峰值）；
+   - 新增 `_parse_json_bytes()`：对 `>= 1MB` 请求体优先使用可选 C/Rust UTF-8 字节解析器（`orjson` / `ujson`，无硬依赖）直接解析字节流，避免保留 200MB UCS-4 Python `str`；回退标准库 `json.loads` 时在解码后立即 `raw.clear()` 释放原始字节缓冲。
+2. **上游出站低内存序列化**（`trae_v5_client.py`）：
+   - 新增 `_encode_json_body()`（`ensure_ascii=True` 纯 ASCII 序列化），将 48MB 含图+Emoji 上游请求序列化峰值从 **384MB 降至 96MB**（减少 4 倍）；
+   - `_open_v3_agent_internal_continuation()` 改用浅拷贝替代整包 `json.loads(json.dumps(orig_body))` 深拷贝。
+3. **全链路 `MemoryError` 语义纠正为可重试 503**（`trae_proxy.py`）：
+   - `_decompress_zstd()` / `_decompress_brotli()` / `_read_payload()` 全部显式透传 `MemoryError`，不再被兜底 `except Exception` 吞成 `BadJSON`（400）；
+   - `_payload_or_error()` 与顶层 `Handler.do_POST()` 均捕获 `MemoryError`，立即执行 `gc.collect()`、关闭连接、写入 `[http] 503 out of memory` 告警，并返回 **HTTP `503 Service Unavailable`**（`server_error`），让 Codex 客户端可自动重试而非误判语法错误。
+
+**验证**：
+- `test_http_body_parsing.py` 新增 7 项单测（39/39 PASS），涵盖读取/解压/解析/`do_POST` 全链路 `MemoryError` → 503、零拷贝 `_is_blank_bytes`、>1MB 含 BOM+中文+Emoji 低内存解析及非法大 JSON 仍返 400；
+- `test_v5_client.py`（89/89）+ `test_issue_solo_groups.py` + `_test_trae.py`（253/253）+ `scripts/check_clean_checkout.py` 全部通过。
+
 ## [1.14.6] - 2026-12-16
 
 ### 修复：完整支持 HTTP 压缩请求体（zstd/gzip/deflate/br）与分块传输，根治 Codex 开启请求压缩时触发 400 `invalid JSON body` 及 6 处 HTTP 协议层隐患
