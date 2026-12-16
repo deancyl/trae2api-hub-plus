@@ -1,3 +1,25 @@
+## [1.14.6] - 2026-12-16
+
+### 修复：完整支持 HTTP 压缩请求体（zstd/gzip/deflate/br）与分块传输，根治 Codex 开启请求压缩时触发 400 `invalid JSON body` 及 6 处 HTTP 协议层隐患
+
+**背景**：Codex Desktop 默认开启 `feature.enable_request_compression: true`，当长会话请求体触发压缩编码（如 `Content-Encoding: zstd` / `gzip`）发往本地 `/v1/responses` 时，网关原 `_read_payload()` 仅按 `Content-Length` 裸读并直接 UTF-8 解码，导致二进制压缩流直接触发 `UnicodeDecodeError` 并被吞掉返回 `400 invalid JSON body`，强行中断正在进行的任务。
+
+**全面修复**：
+
+1. **完整 HTTP 请求体解码与防炸弹保护**（`trae_proxy.py`）：
+   - 重构 `_read_payload()` 与 `_payload_or_error()`：完整支持 `Content-Encoding`（`identity` / `gzip` / `x-gzip` / `deflate` 含 zlib 与 raw 双回退 / `zstd` 兼容 Py3.14 stdlib、`zstandard`、`pyzstd` / `br`）、`Transfer-Encoding: chunked`（含 chunk extensions、trailer 消费及 EOF/超长/超数校验）与 `utf-8-sig` 透明去 BOM；
+   - 支持 RFC 1952 多成员拼接 `gzip` 流循环解压，并在解压前后双阶段强制执行 `MAX_PAYLOAD_BYTES` 上限保护，防止压缩炸弹 OOM；
+   - 拦截 `zstandard.stream_reader` 在截断 zstd 帧下静默返回空字节被误判为 `{}` 的隐患，显式校验 EOF 并在截断时抛 `BadJSON`。
+2. **修复 HTTP 响应帧污染与 Keep-Alive 帧失步隐患**（`trae_proxy.py`）：
+   - 修复 `POST /models/refresh` 原 `self._payload_or_error() or {}` 在收到非法 JSON 时写出双重 HTTP 响应（先 400 再 200）并继续刷新的缺陷；
+   - 当 `Transfer-Encoding` 与 `Content-Length` 并存（RFC 9112 §6.3）、解析失败、或任意方法（含 `GET`/`OPTIONS`）存在未消费请求体时，强制 `close_connection = True` 并在 `_json()` / `_rate_limited()` 补发 `Connection: close`，杜绝 Keep-Alive 连接帧失步。
+3. **可观测性增强**（`trae_proxy.py`）：
+   - 对 400 / 413 / 415 写入脱敏 `[http]` 诊断日志（含方法、路径、`cl`/`te`/`ce`、字节数、前 8 字节 magic hex 与具体原因），彻底消除解析报错盲区。
+
+**验证**：
+- 新增 `test_http_body_parsing.py`（32 项单测与端到端 HTTP 集成测试全绿）；
+- `_test_trae.py`（253/253）+ `test_v5_client`（89/89）+ `test_issue_solo`（52/52）+ 其余 18 个测试模块全绿，`py_compile`、`scripts/check_clean_checkout.py` 及活体网关真实 `zstd`/`gzip` 压缩请求端到端探测全部通过。
+
 ## [1.14.5] - 2026-12-16
 
 ### 修复：根治全链路“仅思考无正文/无工具调用”伪装成正常完成导致 Codex 长任务静默提前结单

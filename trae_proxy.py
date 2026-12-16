@@ -33,9 +33,11 @@ import argparse
 import base64
 import hashlib
 import http.client
+import io
 import shutil
 import tarfile
 import tempfile
+import zlib
 from collections import deque
 from functools import partial
 import re
@@ -88,7 +90,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.5"
+VERSION = "1.14.6"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -611,13 +613,376 @@ DEEPSEEK_MODEL_KEYS = ("dmodel", "dfmodel")
 class BodyTooLarge(Exception):
     """Raised when a request body exceeds the configured cap."""
 
-    def __init__(self, length):
-        super(BodyTooLarge, self).__init__(length)
+    def __init__(self, length, detail=""):
+        super(BodyTooLarge, self).__init__(detail or length)
         self.length = length
+        self.detail = detail
 
 
 class BadJSON(Exception):
-    """Raised when a request body is present but not a JSON object."""
+    """Raised when a request body is present but not a valid JSON payload."""
+
+    def __init__(self, reason=""):
+        super(BadJSON, self).__init__(reason or "")
+        self.reason = reason
+
+
+class UnsupportedEncoding(Exception):
+    """Raised when a request uses an unsupported Content-Encoding or Transfer-Encoding."""
+
+    def __init__(self, encoding, reason=""):
+        super(UnsupportedEncoding, self).__init__(reason or encoding)
+        self.encoding = encoding
+        self.reason = reason or ("unsupported encoding: %s" % encoding)
+
+
+_CONTENT_LENGTH_RE = re.compile(r"^[0-9]+$")
+_CHUNK_SIZE_RE = re.compile(r"^[0-9a-fA-F]+$")
+_HTTP_BODY_IO_CHUNK = 65536
+
+
+def _header_values(headers, name):
+    """Return all values for header `name` (case-insensitive), supporting HTTPMessage and dict."""
+    if headers is None:
+        return []
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        vals = get_all(name)
+        return [str(v) for v in vals] if vals else []
+    target = name.lower()
+    out = []
+    for k, v in headers.items():
+        if str(k).lower() == target and v is not None:
+            out.append(str(v))
+    return out
+
+
+def _parse_codings(headers, name):
+    """Parse comma-separated HTTP coding tokens (Transfer-Encoding / Content-Encoding)."""
+    codings = []
+    for val in _header_values(headers, name):
+        for part in val.split(","):
+            tok = part.strip().lower()
+            if tok:
+                codings.append(tok)
+    return codings
+
+
+def _parse_content_length(headers):
+    """Strictly parse Content-Length per RFC 9112; return int or None if absent."""
+    vals = _header_values(headers, "Content-Length")
+    if not vals:
+        return None
+    parsed = []
+    for val in vals:
+        for part in val.split(","):
+            tok = part.strip()
+            if not tok or not _CONTENT_LENGTH_RE.match(tok):
+                raise BadJSON("invalid Content-Length header")
+            parsed.append(int(tok))
+    if not parsed:
+        raise BadJSON("invalid Content-Length header")
+    if len(set(parsed)) > 1:
+        raise BadJSON("conflicting Content-Length headers")
+    return parsed[0]
+
+
+def _read_exact(rfile, length):
+    """Read exactly `length` bytes from rfile; raise BadJSON on premature EOF."""
+    if length <= 0:
+        return b""
+    buf = bytearray()
+    remaining = length
+    while remaining > 0:
+        chunk = rfile.read(min(remaining, _HTTP_BODY_IO_CHUNK))
+        if not chunk:
+            raise BadJSON("truncated body: expected %d bytes, got %d"
+                          % (length, len(buf)))
+        buf.extend(chunk)
+        remaining -= len(chunk)
+    return bytes(buf)
+
+
+def _read_chunked_body(rfile, limit):
+    """Decode an HTTP/1.1 Transfer-Encoding: chunked request body with size cap."""
+    buf = bytearray()
+    while True:
+        line = rfile.readline(8192)
+        if not line:
+            raise BadJSON("unexpected EOF in chunked body")
+        if len(line) >= 8192 and not line.endswith(b"\n"):
+            raise BadJSON("chunk size line too long")
+        raw_line = line.rstrip(b"\r\n")
+        size_part = raw_line.split(b";", 1)[0].strip()
+        try:
+            size_text = size_part.decode("ascii")
+        except UnicodeDecodeError:
+            raise BadJSON("invalid chunk size")
+        if not _CHUNK_SIZE_RE.match(size_text):
+            raise BadJSON("invalid chunk size")
+        chunk_size = int(size_text, 16)
+        if chunk_size == 0:
+            # Consume optional trailer headers up to terminating empty line.
+            for _ in range(128):
+                trailer = rfile.readline(8192)
+                if trailer == b"":
+                    raise BadJSON("unexpected EOF in chunked trailer")
+                if len(trailer) >= 8192 and not trailer.endswith(b"\n"):
+                    raise BadJSON("chunked trailer line too long")
+                if trailer in (b"\r\n", b"\n"):
+                    break
+            else:
+                raise BadJSON("too many chunked trailer headers")
+            break
+        if len(buf) + chunk_size > limit:
+            raise BodyTooLarge(len(buf) + chunk_size)
+        buf.extend(_read_exact(rfile, chunk_size))
+        crlf = _read_exact(rfile, 2)
+        if crlf != b"\r\n":
+            raise BadJSON("missing CRLF after chunk data")
+    return bytes(buf)
+
+
+def _decompress_zlib_limited(raw, wbits, limit, label, allow_concat=False):
+    """Stream-decompress gzip/deflate while enforcing uncompressed `limit`.
+
+    When `allow_concat` is True (RFC 1952 gzip), concatenated members in `raw`
+    are decoded sequentially under the same cumulative `limit`.
+    """
+    out = bytearray()
+    pending = raw
+    while pending:
+        dec = zlib.decompressobj(wbits)
+        view = memoryview(pending)
+        next_offset = len(view)
+        for offset in range(0, len(view), _HTTP_BODY_IO_CHUNK):
+            piece = bytes(view[offset:offset + _HTTP_BODY_IO_CHUNK])
+            remaining = limit - len(out)
+            data = dec.decompress(piece, remaining + 1)
+            out.extend(data)
+            if len(out) > limit:
+                raise BodyTooLarge(len(out))
+            while dec.unconsumed_tail:
+                remaining = limit - len(out)
+                data = dec.decompress(dec.unconsumed_tail, remaining + 1)
+                out.extend(data)
+                if len(out) > limit:
+                    raise BodyTooLarge(len(out))
+                if not data:
+                    break
+            if dec.eof:
+                next_offset = offset + _HTTP_BODY_IO_CHUNK
+                break
+        remaining = limit - len(out)
+        tail = dec.flush(remaining + 1)
+        out.extend(tail)
+        if len(out) > limit:
+            raise BodyTooLarge(len(out))
+        if not dec.eof:
+            raise BadJSON("truncated %s body" % label)
+        leftover = dec.unused_data + (
+            bytes(view[next_offset:]) if next_offset < len(view) else b""
+        )
+        if not leftover:
+            break
+        if not allow_concat:
+            raise BadJSON("trailing garbage after %s body" % label)
+        pending = leftover
+    return bytes(out)
+
+
+def _decompress_zstd(raw, limit):
+    """Decompress zstd body using stdlib (Py3.14+) or optional zstandard/pyzstd/zstd."""
+    try:
+        from compression import zstd as _stdlib_zstd  # Python 3.14+
+    except Exception:
+        _stdlib_zstd = None
+    if _stdlib_zstd is not None:
+        try:
+            out = bytearray()
+            pending = raw
+            while pending:
+                dec = _stdlib_zstd.ZstdDecompressor()
+                view = memoryview(pending)
+                next_offset = len(view)
+                for offset in range(0, len(view), _HTTP_BODY_IO_CHUNK):
+                    remaining = limit - len(out)
+                    chunk = dec.decompress(
+                        bytes(view[offset:offset + _HTTP_BODY_IO_CHUNK]),
+                        max_length=remaining + 1,
+                    )
+                    out.extend(chunk)
+                    if len(out) > limit:
+                        raise BodyTooLarge(len(out))
+                    if dec.eof:
+                        next_offset = offset + _HTTP_BODY_IO_CHUNK
+                        break
+                if not dec.eof:
+                    raise BadJSON("truncated zstd body")
+                unused = getattr(dec, "unused_data", b"") or b""
+                pending = unused + (
+                    bytes(view[next_offset:]) if next_offset < len(view) else b""
+                )
+            return bytes(out)
+        except (BodyTooLarge, BadJSON):
+            raise
+        except Exception as exc:
+            raise BadJSON("zstd decompression failed: %s" % exc)
+
+    try:
+        import zstandard as _zstandard
+    except Exception:
+        _zstandard = None
+    if _zstandard is not None:
+        try:
+            dctx = _zstandard.ZstdDecompressor()
+            out = bytearray()
+            with dctx.stream_reader(io.BytesIO(raw), read_across_frames=True) as reader:
+                while True:
+                    remaining = limit - len(out)
+                    chunk = reader.read(min(_HTTP_BODY_IO_CHUNK, remaining + 1))
+                    if not chunk:
+                        break
+                    out.extend(chunk)
+                    if len(out) > limit:
+                        raise BodyTooLarge(len(out))
+            if raw and not out:
+                # stream_reader stops silently on truncated frames; verify EOF
+                # with decompressobj (safe: stream_reader already proved 0 output).
+                pending = raw
+                while pending:
+                    dec = dctx.decompressobj()
+                    dec.decompress(pending)
+                    if not dec.eof:
+                        raise BadJSON("truncated zstd body")
+                    pending = dec.unused_data or b""
+            return bytes(out)
+        except (BodyTooLarge, BadJSON):
+            raise
+        except Exception as exc:
+            raise BadJSON("zstd decompression failed: %s" % exc)
+
+    try:
+        import pyzstd as _pyzstd
+    except Exception:
+        _pyzstd = None
+    if _pyzstd is not None:
+        try:
+            dec = _pyzstd.EndlessZstdDecompressor()
+            out = bytearray()
+            view = memoryview(raw)
+            for offset in range(0, len(view), _HTTP_BODY_IO_CHUNK):
+                remaining = limit - len(out)
+                chunk = dec.decompress(bytes(view[offset:offset + _HTTP_BODY_IO_CHUNK]),
+                                       max_length=remaining + 1)
+                out.extend(chunk)
+                if len(out) > limit:
+                    raise BodyTooLarge(len(out))
+            if dec.needs_input:
+                raise BadJSON("truncated zstd body")
+            return bytes(out)
+        except (BodyTooLarge, BadJSON):
+            raise
+        except Exception as exc:
+            raise BadJSON("zstd decompression failed: %s" % exc)
+
+    raise UnsupportedEncoding(
+        "zstd",
+        "zstd Content-Encoding requires Python 3.14+ or the 'zstandard' package",
+    )
+
+
+def _decompress_brotli(raw, limit):
+    """Decompress brotli body if brotli/brotlicffi is installed."""
+    _br = None
+    for mod_name in ("brotli", "brotlicffi"):
+        try:
+            _br = __import__(mod_name)
+            break
+        except Exception:
+            continue
+    if _br is None:
+        raise UnsupportedEncoding("br", "brotli Content-Encoding is not available")
+    try:
+        dec = _br.Decompressor()
+        out = bytearray()
+        view = memoryview(raw)
+        has_process = hasattr(dec, "process")
+        for offset in range(0, len(view), _HTTP_BODY_IO_CHUNK):
+            piece = bytes(view[offset:offset + _HTTP_BODY_IO_CHUNK])
+            remaining = limit - len(out)
+            if has_process:
+                try:
+                    chunk = dec.process(piece, output_buffer_limit=remaining + 1)
+                except TypeError:
+                    chunk = dec.process(piece)
+            else:
+                chunk = dec.decompress(piece)
+            out.extend(chunk)
+            if len(out) > limit:
+                raise BodyTooLarge(len(out))
+            while has_process and hasattr(dec, "can_accept_more_data") and not dec.can_accept_more_data():
+                remaining = limit - len(out)
+                try:
+                    more = dec.process(b"", output_buffer_limit=remaining + 1)
+                except TypeError:
+                    more = dec.process(b"")
+                out.extend(more)
+                if len(out) > limit:
+                    raise BodyTooLarge(len(out))
+                if not more:
+                    break
+        if hasattr(dec, "is_finished") and not dec.is_finished():
+            raise BadJSON("truncated br body")
+        return bytes(out)
+    except (BodyTooLarge, BadJSON):
+        raise
+    except Exception as exc:
+        raise BadJSON("brotli decompression failed: %s" % exc)
+
+
+def _decompress_body(raw, encodings, limit):
+    """Decode one or more HTTP encodings in reverse application order with size cap."""
+    data = raw
+    for enc in reversed(encodings):
+        if enc == "identity":
+            continue
+        if enc in ("gzip", "x-gzip"):
+            if not data:
+                continue
+            try:
+                data = _decompress_zlib_limited(
+                    data, 16 + zlib.MAX_WBITS, limit, "gzip", allow_concat=True
+                )
+            except (BodyTooLarge, BadJSON):
+                raise
+            except zlib.error as exc:
+                raise BadJSON("gzip decompression failed: %s" % exc)
+        elif enc == "deflate":
+            if not data:
+                continue
+            try:
+                data = _decompress_zlib_limited(data, zlib.MAX_WBITS, limit, "deflate")
+            except BodyTooLarge:
+                raise
+            except (zlib.error, BadJSON):
+                try:
+                    data = _decompress_zlib_limited(data, -zlib.MAX_WBITS, limit, "deflate")
+                except BodyTooLarge:
+                    raise
+                except (zlib.error, BadJSON) as exc:
+                    raise BadJSON("deflate decompression failed: %s" % exc)
+        elif enc in ("zstd", "x-zstd"):
+            if not data:
+                continue
+            data = _decompress_zstd(data, limit)
+        elif enc == "br":
+            if not data:
+                continue
+            data = _decompress_brotli(data, limit)
+        else:
+            raise UnsupportedEncoding(enc, "unsupported Content-Encoding: %s" % enc)
+    return data
 
 
 class UpstreamStatus(Exception):
@@ -11097,6 +11462,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Trae-Degraded", degraded)
         if cors_origin_allowed(self.path):
             self.send_header("Access-Control-Allow-Origin", "*")
+        if not getattr(self, "_body_consumed", False) and self._request_has_body():
+            self.close_connection = True
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -11152,6 +11521,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Retry-After", str(wait))
         if cors_origin_allowed(self.path):
             self.send_header("Access-Control-Allow-Origin", "*")
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -11438,6 +11809,7 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_OPTIONS(self):
+        self._body_consumed = False
         self.send_response(204)
         if cors_origin_allowed(self.path):
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -11445,6 +11817,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods",
                              "GET, POST, OPTIONS")
         self.send_header("Content-Length", "0")
+        if self._request_has_body():
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
 
     
@@ -11687,6 +12062,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "not found")
 
     def do_GET(self):
+        self._body_consumed = False
         # #26：每个请求入口清空「本次实际出口」标注。self 在 keep-alive 连接上是
         # **复用**的，不清空的话后续非 chat 端点（/v1/models、/usage/*、/realm）
         # 会带回上一次 chat 的残留值 —— 那会让面板把「上一次的出口」当成「本次的」。
@@ -12208,22 +12584,87 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _request_has_body(self):
+        """Return True if headers declare a non-empty request body."""
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return False
+        if _parse_codings(headers, "Transfer-Encoding"):
+            return True
+        cl_vals = _header_values(headers, "Content-Length")
+        if not cl_vals:
+            return False
+        return any(v.strip() not in ("", "0") for v in cl_vals)
+
     def _read_payload(self, max_bytes=None, allow_list=False):
-        """Parse the request body into a dict (or a list when allow_list)."""
+        """Parse the request body into a dict (or a list when allow_list).
+
+        Supports Content-Length, Transfer-Encoding: chunked, Content-Encoding
+        (identity/gzip/x-gzip/deflate/zstd/br), UTF-8 BOM, and enforces
+        MAX_PAYLOAD_BYTES both before and after decompression.
+        """
         limit = MAX_PAYLOAD_BYTES if max_bytes is None else max_bytes
+        headers = getattr(self, "headers", None)
+        transfer_encodings = _parse_codings(headers, "Transfer-Encoding")
+        content_encodings = _parse_codings(headers, "Content-Encoding")
+
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except Exception:
-            length = 0
-        if length > limit:
-            raise BodyTooLarge(length)
-        if length < 0:
-            raise BadJSON()
+            if transfer_encodings:
+                if _header_values(headers, "Content-Length"):
+                    # RFC 9112 §6.3: Transfer-Encoding overrides Content-Length,
+                    # and the connection should be closed to prevent desync.
+                    self.close_connection = True
+                if transfer_encodings[-1] != "chunked":
+                    self.close_connection = True
+                    raise UnsupportedEncoding(
+                        ",".join(transfer_encodings),
+                        "unsupported Transfer-Encoding: %s" % ",".join(transfer_encodings),
+                    )
+                raw = _read_chunked_body(self.rfile, limit)
+                self._body_consumed = True
+                if len(transfer_encodings) > 1:
+                    raw = _decompress_body(raw, transfer_encodings[:-1], limit)
+            else:
+                length = _parse_content_length(headers)
+                if length is None or length == 0:
+                    raw = b""
+                    self._body_consumed = True
+                else:
+                    if length > limit:
+                        self.close_connection = True
+                        raise BodyTooLarge(length)
+                    raw = _read_exact(self.rfile, length)
+                    self._body_consumed = True
+
+            if content_encodings:
+                raw = _decompress_body(raw, content_encodings, limit)
+        except (BodyTooLarge, UnsupportedEncoding, BadJSON):
+            self.close_connection = True
+            raise
+        except OSError as exc:
+            self.close_connection = True
+            raise BadJSON("socket read error: %s" % exc)
+        except Exception as exc:
+            self.close_connection = True
+            raise BadJSON("body decode error: %s" % type(exc).__name__)
+
+        if not raw or not raw.strip():
+            return {}
         try:
-            raw = self.rfile.read(length).decode("utf-8") if length else "{}"
-            data = json.loads(raw or "{}")
-        except Exception:
-            raise BadJSON()
+            text = raw.decode("utf-8-sig")
+            data = json.loads(text)
+        except UnicodeDecodeError as exc:
+            self.close_connection = True
+            raise BadJSON("utf-8 decode error (%s, bytes=%d, magic=%s)"
+                          % (exc.reason, len(raw), raw[:8].hex()))
+        except json.JSONDecodeError as exc:
+            self.close_connection = True
+            raise BadJSON("json syntax error at pos %d: %s (bytes=%d, magic=%s)"
+                          % (exc.pos, exc.msg, len(raw), raw[:8].hex()))
+        except Exception as exc:
+            self.close_connection = True
+            raise BadJSON("json parse error: %s" % type(exc).__name__)
+
         if isinstance(data, dict):
             return data
         if allow_list and isinstance(data, list):
@@ -12232,14 +12673,35 @@ class Handler(BaseHTTPRequestHandler):
 
     def _payload_or_error(self, allow_list=False):
         """Read the body, replying with the right error and returning None."""
+        headers = getattr(self, "headers", None)
+        cl = ",".join(_header_values(headers, "Content-Length")) or "-"
+        te = ",".join(_header_values(headers, "Transfer-Encoding")) or "-"
+        ce = ",".join(_header_values(headers, "Content-Encoding")) or "-"
+        req_method = getattr(self, "command", "POST")
+        req_path = (getattr(self, "path", "") or "").split("?")[0]
         try:
             return self._read_payload(allow_list=allow_list)
         except BodyTooLarge as exc:
+            self.close_connection = True
+            log("[http] 413 payload too large on %s %s (cl=%s te=%s ce=%s actual=%d limit=%d)"
+                % (req_method, req_path, cl, te, ce, exc.length, MAX_PAYLOAD_BYTES),
+                level="WARN")
             self._error(413, "payload too large (%d bytes > %d limit)"
                         % (exc.length, MAX_PAYLOAD_BYTES),
                         "invalid_request_error")
             return None
-        except BadJSON:
+        except UnsupportedEncoding as exc:
+            self.close_connection = True
+            log("[http] 415 unsupported encoding on %s %s (cl=%s te=%s ce=%s): %s"
+                % (req_method, req_path, cl, te, ce, exc.reason),
+                level="WARN")
+            self._error(415, exc.reason, "invalid_request_error")
+            return None
+        except BadJSON as exc:
+            self.close_connection = True
+            log("[http] 400 invalid JSON body on %s %s (cl=%s te=%s ce=%s): %s"
+                % (req_method, req_path, cl, te, ce, exc.reason or "parse failed"),
+                level="WARN")
             self._error(400, "invalid JSON body", "invalid_request_error")
             return None
 
@@ -13840,6 +14302,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, result)
 
     def do_POST(self):
+        self._body_consumed = False
         self.realm_used = ""
         self.realm_reason = ""
         parsed = urlparse(self.path)
@@ -14022,7 +14485,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/models/refresh":
             if not self._panel_ok():
                 return self._error(401, "panel password required", "invalid_request_error")
-            payload = self._payload_or_error() or {}
+            payload = self._payload_or_error()
+            if payload is None:
+                return
             refreshed = []
             try:
                 import _refresh_catalog as _rc
