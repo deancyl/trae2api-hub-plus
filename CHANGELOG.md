@@ -1,3 +1,26 @@
+## [1.14.5] - 2026-12-16
+
+### 修复：根治全链路“仅思考无正文/无工具调用”伪装成正常完成导致 Codex 长任务静默提前结单
+
+**背景**：在真实 Codex 长任务中，上游偶发仅输出思考链（`reasoning`）便提前结束流且未产出任何正文或工具调用；网关原先将 `reasoning_tail` 思考原文直接复制为正式 `content` 并以 `finish_reason="stop"` 返回，导致 Codex 误判模型已交卷而直接触发 `task_complete` 静默终止长任务。
+
+**全链路修复（4 条传输链路 + 4 层协议转换/清洗层）**：
+
+1. **核心上游传输层统一 fail-closed**（`trae_v5_client.py` / `trae_proxy.py`）：
+   - `v5/generate`（`iter_v5_deltas`）、`v3/create_agent_task`（`iter_v3_agent_deltas`）、`v3/llm_utils_chat`（`_solo_deltas`）、`llm_raw_chat`（`iter_inner_sse`，含正常 `done` 帧与缺 `done` 帧提前断流）：
+   - 彻底移除 `reasoning_tail` 伪装正文逻辑，并过滤纯空白正文假阳性（`strip()` 为空不计有效正文）；
+   - 遇 reasoning-only 且 `finish_reason` 非 `length`/`max_tokens` 时，先主动失效本次脏会话状态（防止脏 `history_id_list` 污染重试），再按内容安全（HTTP 400）或瞬时异常（HTTP 502）抛出带 `returned empty content (reasoning only; ...)` 标记的 `UpstreamStatus`（**0 账号冷却**，不影响其他并发会话）；
+   - 保留 `finish_reason in ("length", "max_tokens")` 的思考达上限中文提示与 `length` 终态。
+2. **协议转换、回声清洗与聚合层兜底守卫**（`trae_proxy.py` / `trae_anthropic.py`）：
+   - `_recover_leaked_tool_calls_inner()`：修复“先思考 + 协议回声被 issue #9/#11 吞掉”或“同帧纯空白正文 + `stop`”时 Chat Completions / Anthropic 流式仍放出 `finish_reason="stop"` / `stop_reason="end_turn"` 的隐蔽漏洞；
+   - `aggregate_stream()` 与 `stream_responses_events()`：增加 reasoning-only fail-closed 兜底，确保 Codex 收到 `sequence_number` 严格单调递增的 `response.failed` 而非误结单；
+   - `friendly_upstream_error()` 与 `_handle_agent_solo()`：新增 reasoning-only 专属中文诊断文案，并确保非流式 SOLO 同样归类为 `upstream_empty_response`（保持 `trae_solo_chat()` 既有 `RuntimeError` 契约）；
+   - `trae_anthropic._STOP_REASON` 与 `chat_to_response()` / `stream_responses_events()`：补齐 `finish_reason="max_tokens"` 到 Anthropic `max_tokens` 与 Responses `incomplete (max_output_tokens)` 的完整映射。
+
+**验证**：
+- `test_v5_client.py` 新增端到端与边界回归用例（含 `Handler._handle_responses` 真实 SSE 序列号单调性与 0 冷却、吞回声后 reasoning-only 拦截、Chat/Responses/Anthropic 流式与非流式全覆盖）；
+- `_test_trae.py`（253/253）+ 18 个单元测试模块（392/392）合计 **645 项全部 PASS**，`py_compile` 与 `scripts/check_clean_checkout.py` 通过。
+
 ## [1.14.4] - 2026-12-16
 
 ### 优化与修复：看图轮次历史智能压缩防 5.6x Token 尖峰、`v5/generate` 补齐思考强度/Max 1M 与 `reasoning_tokens`、长会话实质指令锚定防被“继续”挤出

@@ -33,7 +33,7 @@ _EFFORT_ORDER = tuple(sorted(EFFORT_RANK, key=lambda k: EFFORT_RANK[k]))
 # budget_tokens 断点 -> 档位（设计文档 §4.2）
 BUDGET_STEPS = ((1024, "minimal"), (4096, "low"), (16384, "medium"),
                 (None, "high"))
-_STOP_REASON = {"stop": "end_turn", "length": "max_tokens",
+_STOP_REASON = {"stop": "end_turn", "length": "max_tokens", "max_tokens": "max_tokens",
                 "tool_calls": "tool_use", "function_call": "tool_use"}
 
 

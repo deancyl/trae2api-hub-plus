@@ -2737,6 +2737,410 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertIn("PAR_OUT_7_", ser)
         self.assertIn("ACTIVE_IMG", ser)
 
+    def test_v5_reasoning_only_without_length_raises_and_invalidates_state(self):
+        """Reasoning-only v5 streams without finish_reason='length' must fail closed
+        instead of copying reasoning text into content with finish_reason='stop'."""
+        store = V5.V5SessionStore()
+        state = V5.V5SessionState("k-v5-ro", "conv-v5-ro")
+        state.context_id = "ctx-1"
+        state.history_id_list = ["h0"]
+        store.put(state)
+
+        # 1. Codex incident repro: reasoning_delta + finish_reason="stop", no text/tools -> 502
+        raw = FakeStream([
+            "event: history\n",
+            'data: {"history": {"history_id": "h-bad-1"}}\n',
+            "event: reasoning_delta\n",
+            'data: {"delta": "Let me proceed: check current AX state, close dialog."}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "stop"}\n',
+        ])
+        resp = V5.V5StreamResponse(raw, state, {}, 1, store=store)
+        deltas = []
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            for d, fr, u in V5.iter_v5_deltas(resp, upstream_error_cls=P.UpstreamStatus):
+                deltas.append((d, fr, u))
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("returned empty content", ctx.exception.detail)
+        self.assertIn("reasoning only", ctx.exception.detail)
+        # Never copy reasoning text into content or emit finish_reason="stop"
+        self.assertFalse(any(isinstance(d, dict) and d.get("content") for d, _, _ in deltas))
+        self.assertFalse(any(fr == "stop" for _, fr, _ in deltas))
+        self.assertIsNone(store.get("k-v5-ro"))
+
+        # 2. Premature EOF after reasoning (no request_completion) -> 502
+        raw_eof = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "Planning next tool call..."}\n',
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_eof:
+            list(V5.iter_v5_deltas(raw_eof, upstream_error_cls=P.UpstreamStatus))
+        self.assertEqual(ctx_eof.exception.status, 502)
+        self.assertIn("reasoning only", ctx_eof.exception.detail)
+
+        # 3. Reasoning + content_filter -> 400 (never leak reasoning as content)
+        raw_cf = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "Internal monologue before filter."}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "content_filter"}\n',
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_cf:
+            list(V5.iter_v5_deltas(raw_cf, upstream_error_cls=P.UpstreamStatus))
+        self.assertEqual(ctx_cf.exception.status, 400)
+
+        # 4. Reasoning + whitespace-only output_text_delta + stop -> 502
+        raw_ws = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "About to call shell..."}\n',
+            "event: output_text_delta\n",
+            'data: {"delta": "\\n  \\t"}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "stop"}\n',
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_ws:
+            list(V5.iter_v5_deltas(raw_ws, upstream_error_cls=P.UpstreamStatus))
+        self.assertEqual(ctx_ws.exception.status, 502)
+
+        # 5. Reasoning + finish_reason="length" -> graceful length notice (NOT reasoning text)
+        raw_len = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "SECRET_INTERNAL_MONOLOGUE"}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "length"}\n',
+        ])
+        out_len = list(V5.iter_v5_deltas(raw_len, upstream_error_cls=P.UpstreamStatus))
+        contents = [d.get("content", "") for d, _, _ in out_len if isinstance(d, dict) and d.get("content")]
+        reasons = [fr for _, fr, _ in out_len if fr]
+        self.assertTrue(contents)
+        self.assertNotIn("SECRET_INTERNAL_MONOLOGUE", "".join(contents))
+        self.assertEqual(reasons[-1], "length")
+
+    def test_v3_agent_reasoning_only_without_length_raises_and_invalidates_state(self):
+        """v3/create_agent_task reasoning-only without length must fail closed and invalidate state."""
+        store = V5.V5SessionStore()
+        state = V5.V5SessionState("k-v3-ro", "conv-v3-ro")
+        state.history_id_list = ["h0"]
+        store.put(state)
+
+        raw = FakeStream([
+            "event: history\n",
+            'data: {"history_data": {"history_id": "h-v3-bad"}}\n',
+            "event: thought\n",
+            'data: {"reasoning_content": "Let me check AX state now.", "thought": ""}\n',
+            "event: turn_completion\n",
+            'data: {"finish_reason": "stop"}\n',
+        ])
+        resp = V5.V3AgentStreamResponse(raw, state, {}, 1, store=store)
+        deltas = []
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            for d, fr, u in V5.iter_v3_agent_deltas(resp, upstream_error_cls=P.UpstreamStatus):
+                deltas.append((d, fr, u))
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("returned empty content", ctx.exception.detail)
+        self.assertIn("reasoning only", ctx.exception.detail)
+        self.assertFalse(any(isinstance(d, dict) and d.get("content") for d, _, _ in deltas))
+        self.assertIsNone(store.get("k-v3-ro"))
+
+        # content_filter -> 400
+        raw_cf = FakeStream([
+            "event: thought\n",
+            'data: {"reasoning_content": "thinking", "thought": ""}\n',
+            "event: turn_completion\n",
+            'data: {"finish_reason": "content_filter"}\n',
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_cf:
+            list(V5.iter_v3_agent_deltas(raw_cf, upstream_error_cls=P.UpstreamStatus))
+        self.assertEqual(ctx_cf.exception.status, 400)
+
+        # length -> graceful notice without leaking reasoning text
+        raw_len = FakeStream([
+            "event: thought\n",
+            'data: {"reasoning_content": "PRIVATE_V3_THOUGHT", "thought": ""}\n',
+            "event: turn_completion\n",
+            'data: {"finish_reason": "length"}\n',
+        ])
+        out_len = list(V5.iter_v3_agent_deltas(raw_len, upstream_error_cls=P.UpstreamStatus))
+        contents = [d.get("content", "") for d, _, _ in out_len if isinstance(d, dict) and d.get("content")]
+        reasons = [fr for _, fr, _ in out_len if fr]
+        self.assertTrue(contents)
+        self.assertNotIn("PRIVATE_V3_THOUGHT", "".join(contents))
+        self.assertEqual(reasons[-1], "length")
+
+    def test_solo_and_raw_chat_reasoning_only_fail_closed(self):
+        """_solo_deltas and llm_raw_chat (iter_inner_sse) must fail closed on reasoning-only stop/EOF."""
+        # 1. _solo_deltas: reasoning + stop -> 502 (never copy reasoning into content)
+        solo_stop = FakeStream([
+            'data:{"reasoning_content":"Let me inspect the window first."}\n',
+            'data:{"finish_reason":"stop"}\n',
+            "data:[DONE]\n",
+        ])
+        deltas = []
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            for d, fr, u in P._solo_deltas(solo_stop):
+                deltas.append((d, fr, u))
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("returned empty content", ctx.exception.detail)
+        self.assertIn("reasoning only", ctx.exception.detail)
+        self.assertFalse(any(isinstance(d, dict) and d.get("content") for d, _, _ in deltas))
+
+        # 2. _solo_deltas: reasoning + content_filter -> 400
+        solo_cf = FakeStream([
+            'data:{"reasoning_content":"thinking..."}\n',
+            'data:{"finish_reason":"content_filter"}\n',
+            "data:[DONE]\n",
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_cf:
+            list(P._solo_deltas(solo_cf))
+        self.assertEqual(ctx_cf.exception.status, 400)
+
+        # 3. llm_raw_chat (iter_inner_sse): reasoning + done(stop) -> 502
+        raw_stop = FakeStream([
+            "event: output\n",
+            'data: {"reasoning_content": "Let me run a tool next."}\n',
+            "\n",
+            "event: done\n",
+            'data: {"finish_reason": "stop"}\n',
+            "\n",
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_raw:
+            list(P.iter_inner_sse(raw_stop, holder={"requested_model": "deepseek-r1"}))
+        self.assertEqual(ctx_raw.exception.status, 502)
+        self.assertIn("returned empty content", ctx_raw.exception.detail)
+        self.assertIn("reasoning only", ctx_raw.exception.detail)
+
+        # 4. llm_raw_chat (iter_inner_sse): reasoning + premature EOF (no done) -> 502
+        raw_eof = FakeStream([
+            "event: output\n",
+            'data: {"reasoning_content": "Thinking before drop..."}\n',
+            "\n",
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx_raw_eof:
+            list(P.iter_inner_sse(raw_eof, holder={"requested_model": "deepseek-r1"}))
+        self.assertEqual(ctx_raw_eof.exception.status, 502)
+
+    def test_responses_stream_reasoning_only_fails_closed_without_cooling_account(self):
+        """stream_responses_events must never emit response.completed for reasoning-only stop,
+        and the resulting error must not cool the account."""
+        inner = [
+            b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"Let me check state."},"finish_reason":null}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        ]
+        holder = {}
+        emitted = []
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            for frame in P.stream_responses_events(inner, "DeepSeek-V4.1-Flash", holder):
+                emitted.append(frame.decode("utf-8", "replace"))
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("returned empty content", ctx.exception.detail)
+        self.assertIn("reasoning only", ctx.exception.detail)
+        self.assertFalse(any("response.completed" in f for f in emitted))
+
+        # Friendly message & zero account cooldown
+        msg, etype = P.friendly_upstream_error(502, ctx.exception.detail)
+        self.assertEqual(etype, "upstream_empty_response")
+        self.assertIn("思考过程", msg)
+        self.assertIn("未被冷却", msg)
+        self.assertTrue(P._is_empty_content_error(ctx.exception))
+
+        # End-to-end: v5 reasoning-only -> iter_inner_sse -> stream_responses_events -> UpstreamStatus(502)
+        raw_v5 = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "Let me proceed: check current AX state, close dialog."}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "stop"}\n',
+        ])
+        v5_resp = V5.V5StreamResponse(raw_v5, None, {}, 1)
+        holder2 = {"solo_model": "deepseek-v4.1-flash", "requested_model": "DeepSeek-V4.1-Flash"}
+        frames2 = []
+        with self.assertRaises(P.UpstreamStatus) as ctx2:
+            for fr in P.stream_responses_events(P.iter_inner_sse(v5_resp, holder=holder2), "DeepSeek-V4.1-Flash", holder2):
+                frames2.append(fr.decode("utf-8", "replace"))
+        self.assertEqual(ctx2.exception.status, 502)
+        self.assertIn("reasoning only", ctx2.exception.detail)
+        joined2 = "".join(frames2)
+        self.assertIn("response.reasoning_summary_text.delta", joined2)
+        self.assertNotIn("response.output_text.delta", joined2)
+        self.assertNotIn("response.completed", joined2)
+
+        # End-to-end: aggregate_stream with reasoning + real truncated leaked tool echo dropped -> 502
+        truncated_echo = P.LEAK_MARKER + '\n[{"id":"c1","type":"function","function":{"name":"exec_command","arguments":"{\\"cmd\\":'
+        leak_stream = FakeStream([
+            "event: output\n",
+            'data: {"reasoning_content": "I will run shell next."}\n',
+            "\n",
+            "event: output\n",
+            "data: " + json.dumps({"response": truncated_echo}, ensure_ascii=False) + "\n",
+            "\n",
+            "event: done\n",
+            'data: {"finish_reason": "stop"}\n',
+            "\n",
+        ])
+        with self.assertRaises(P.UpstreamStatus) as ctx3:
+            P.aggregate_stream(
+                leak_stream,
+                "deepseek-r1",
+                holder={"requested_model": "deepseek-r1"},
+                allowed_names={"exec_command"},
+            )
+        self.assertEqual(ctx3.exception.status, 502)
+        self.assertIn("reasoning only", ctx3.exception.detail)
+
+    def test_trae_solo_chat_propagates_reasoning_only_empty_content_to_handler(self):
+        """Non-streaming trae_solo_chat -> _handle_agent_solo must return HTTP 502
+        upstream_empty_response with friendly diagnostics on reasoning-only empty content."""
+        payload = {"model": "deepseek-v4.1-flash", "stream": False,
+                   "messages": [{"role": "user", "content": "hi"}]}
+
+        class _DummyResp:
+            def close(self):
+                pass
+
+        err = P.UpstreamStatus(502, "v5/generate returned empty content (reasoning only; events: reasoning_delta,request_completion; finish=stop)")
+        h = P.Handler.__new__(P.Handler)
+        h.path = "/v1/chat/completions"
+        h.headers = {}
+        h.key_info = None
+        h.client_address = ("127.0.0.1", 0)
+        captured = []
+        h._error = lambda status, msg, etype="invalid_request_error": captured.append((status, msg, etype))
+        h._model_precheck = lambda *a, **kw: None
+        h._effective_realm = lambda m: "cn"
+        h._key_id_for_usage = lambda: None
+        fake_pool = mock.MagicMock()
+        fake_pool.pick.return_value = self.acc
+        with mock.patch.object(P, "POOL", fake_pool), \
+             mock.patch.object(P, "_open_solo_upstream", return_value=_DummyResp()), \
+             mock.patch.object(P, "_solo_deltas", side_effect=err), \
+             mock.patch.object(P, "record_error"):
+            h._handle_agent_solo(dict(payload))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][0], 502)
+        self.assertEqual(captured[0][2], "upstream_empty_response")
+        self.assertIn("思考过程", captured[0][1])
+
+    def test_recover_leaked_tool_calls_reasoning_only_after_dropped_echo_fails_closed(self):
+        """Chat Completions and Anthropic streaming must fail closed when recover_leaked_tool_calls
+        drops a truncated leaked echo leaving only reasoning_content, or whitespace-only content."""
+        import trae_anthropic as TA
+
+        # 1. Reasoning + real truncated leaked tool-call echo dropped -> 502, no finish_reason="stop"
+        truncated_echo = P.LEAK_MARKER + '\n[{"id":"c1","type":"function","function":{"name":"exec_command","arguments":"{\\"cmd\\":'
+        frames_echo = [
+            ("data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "deepseek-r1",
+                                    "choices": [{"index": 0, "delta": {"reasoning_content": "Let me run exec_command next."}, "finish_reason": None}]},
+                                   ensure_ascii=False) + "\n\n").encode("utf-8"),
+            ("data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "deepseek-r1",
+                                    "choices": [{"index": 0, "delta": {"content": truncated_echo}, "finish_reason": None}]},
+                                   ensure_ascii=False) + "\n\n").encode("utf-8"),
+            b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"deepseek-r1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        ]
+        emitted = []
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            for fr in P.recover_leaked_tool_calls(frames_echo, allowed_names={"exec_command"}):
+                emitted.append(fr.decode("utf-8", "replace"))
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("returned empty content", ctx.exception.detail)
+        self.assertIn("reasoning only", ctx.exception.detail)
+        self.assertFalse(any('"finish_reason": "stop"' in f or '"finish_reason":"stop"' in f for f in emitted))
+
+        # 2. Anthropic streaming pipeline: recover_leaked_tool_calls -> stream_anthropic_events
+        anth_frames = []
+        with self.assertRaises(P.UpstreamStatus) as ctx_anth:
+            for fr in TA.stream_anthropic_events(
+                P.recover_leaked_tool_calls(frames_echo, allowed_names={"exec_command"}),
+                model="deepseek-r1",
+                holder={},
+            ):
+                anth_frames.append(fr.decode("utf-8", "replace"))
+        self.assertEqual(ctx_anth.exception.status, 502)
+        joined_anth = "".join(anth_frames)
+        self.assertNotIn("message_delta", joined_anth)
+        self.assertNotIn("message_stop", joined_anth)
+
+        # 3. Reasoning + whitespace-only content on the same frame as finish_reason="stop" -> 502
+        frames_ws = [
+            b'data: {"id":"c2","object":"chat.completion.chunk","created":1,"model":"deepseek-r1","choices":[{"index":0,"delta":{"reasoning_content":"Planning tool call..."},"finish_reason":null}]}\n\n',
+            b'data: {"id":"c2","object":"chat.completion.chunk","created":1,"model":"deepseek-r1","choices":[{"index":0,"delta":{"content":" \\n\\t "},"finish_reason":"stop"}]}\n\n',
+        ]
+        emitted_ws = []
+        with self.assertRaises(P.UpstreamStatus) as ctx_ws:
+            for fr in P.recover_leaked_tool_calls(frames_ws, allowed_names={"exec_command"}):
+                emitted_ws.append(fr.decode("utf-8", "replace"))
+        self.assertEqual(ctx_ws.exception.status, 502)
+        self.assertFalse(any('"finish_reason": "stop"' in f or '"finish_reason":"stop"' in f for f in emitted_ws))
+
+        # 4. Anthropic stop_reason maps "max_tokens" -> "max_tokens" (not "end_turn")
+        self.assertEqual(TA._stop_reason("max_tokens"), "max_tokens")
+        self.assertEqual(TA._stop_reason("length"), "max_tokens")
+
+    def test_handle_responses_http_stream_reasoning_only_emits_response_failed_monotonic_seq(self):
+        """HTTP _handle_responses streaming on v5 reasoning-only stop must emit response.failed
+        with strictly monotonic sequence_number, never reopen after reasoning, and never cool account."""
+        raw_v5 = FakeStream([
+            "event: reasoning_delta\n",
+            'data: {"delta": "Let me proceed: check current AX state, close dialog."}\n',
+            "event: request_completion\n",
+            'data: {"finish_reason": "stop"}\n',
+        ])
+        v5_resp = V5.V5StreamResponse(raw_v5, None, {}, 1)
+        self.acc.cooldown_until = 0
+        open_calls = []
+
+        def fake_open(req, **kw):
+            open_calls.append(1)
+            return P.SlottedResponse(v5_resp, self.acc), self.acc, {}
+
+        h = P.Handler.__new__(P.Handler)
+        h.path = "/v1/responses"
+        h.headers = {}
+        h.key_info = None
+        h.key_entry = None
+        h.client_address = ("127.0.0.1", 0)
+        written = []
+        ended = []
+        h._sse_begin = lambda: None
+        h._sse_write = lambda b: written.append(b.decode("utf-8", "replace") if isinstance(b, bytes) else str(b))
+        h._sse_end = lambda: ended.append(True)
+        h._effective_realm = lambda m: "cn"
+        h._prepare_degrade = lambda m, r: None
+        h._model_precheck = lambda *a, **kw: None
+        h._session_scope = lambda: "test"
+        h._scoped_session_key = lambda k: k
+        h._key_id_for_usage = lambda: None
+        h._cdp_bridge_available = lambda: False
+
+        payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "stream": True,
+            "input": [{"role": "user", "content": "proceed"}],
+        }
+        with mock.patch.object(P, "open_upstream", side_effect=fake_open), \
+             mock.patch.object(P, "record_error"):
+            h._handle_responses(payload)
+
+        self.assertEqual(len(open_calls), 1, "must not reopen upstream after reasoning was already emitted")
+        self.assertTrue(ended, "SSE stream must be properly terminated")
+        self.assertEqual(getattr(self.acc, "cooldown_until", 0), 0, "account must not be cooled")
+
+        joined = "".join(written)
+        self.assertIn("event: response.reasoning_summary_text.delta", joined)
+        self.assertIn("event: response.failed", joined)
+        self.assertNotIn("event: response.completed", joined)
+        self.assertNotIn("event: response.output_text.delta", joined)
+
+        # Verify strictly monotonic sequence_number across all emitted events
+        seqs = []
+        for chunk in written:
+            for line in chunk.splitlines():
+                if line.startswith("data:"):
+                    obj = json.loads(line[5:].strip())
+                    if "sequence_number" in obj:
+                        seqs.append(obj["sequence_number"])
+        self.assertTrue(len(seqs) >= 4, seqs)
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(len(seqs), len(set(seqs)), f"duplicate sequence_number in {seqs}")
+
 
 if __name__ == "__main__":
     unittest.main()

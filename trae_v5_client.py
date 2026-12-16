@@ -1494,12 +1494,13 @@ def _note_seen_event(seen, name, cap=12):
         seen.append(name)
 
 
-def _empty_content_detail(endpoint, seen_events, finish_reason):
+def _empty_content_detail(endpoint, seen_events, finish_reason, reasoning_only=False):
     """Empty-stream error detail. Keeps the 'returned empty content' marker that
     trae_proxy uses to skip account cooldown, plus evidence (event names and
     finish_reason such as content_filter) to tell moderation from glitches."""
-    return "%s returned empty content (events: %s; finish=%s)" % (
-        endpoint, ",".join(seen_events) or "-", finish_reason or "-")
+    prefix = "reasoning only; " if reasoning_only else ""
+    return "%s returned empty content (%sevents: %s; finish=%s)" % (
+        endpoint, prefix, ",".join(seen_events) or "-", finish_reason or "-")
 
 
 def _parse_nonneg_int(raw):
@@ -1555,7 +1556,6 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     """
     has_text = False
     has_reasoning = False
-    reasoning_tail = ""
     tool_slots = {}  # index -> {id, mapped_name, name, args, last_chunk}
     finish_reason = None
     usage = None
@@ -1639,14 +1639,14 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
             chunk = obj.get("delta")
             if isinstance(chunk, str) and chunk:
                 has_reasoning = True
-                reasoning_tail = (reasoning_tail + chunk)[-2000:]
                 yield {"reasoning_content": chunk}, None, None
             continue
 
         if cur_event == "output_text_delta":
             chunk = obj.get("delta")
             if isinstance(chunk, str) and chunk:
-                has_text = True
+                if chunk.strip():
+                    has_text = True
                 yield {"content": chunk}, None, None
             continue
 
@@ -1731,6 +1731,14 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 cont_resp.close()
             return
 
+    finish_is_length = finish_reason in ("length", "max_tokens")
+    if not tool_slots and not has_text and not (has_reasoning and finish_is_length):
+        if state is not None and store is not None:
+            store.invalidate(state)
+        st = 400 if is_content_policy_error(finish_reason) else 502
+        raise upstream_error_cls(
+            st, _empty_content_detail("v5/generate", seen_events, finish_reason, reasoning_only=has_reasoning))
+
     # Persist updated v5 session state for subsequent turns
     if state is not None and state.context_id and state.history_id_list and store is not None:
         state.turn_count = turn_count
@@ -1758,19 +1766,11 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif has_text:
-        finish_reason = finish_reason or "stop"
-    elif has_reasoning:
-        if finish_reason == "length":
-            fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
-        else:
-            tail = reasoning_tail.strip()
-            fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
-        yield {"content": fallback_txt}, None, None
-        finish_reason = finish_reason or "stop"
+        finish_reason = "length" if finish_is_length else (finish_reason or "stop")
     else:
-        st = 400 if is_content_policy_error(finish_reason) else 502
-        raise upstream_error_cls(
-            st, _empty_content_detail("v5/generate", seen_events, finish_reason))
+        fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
+        yield {"content": fallback_txt}, None, None
+        finish_reason = "length"
 
     yield {}, finish_reason, None
     if usage is not None:
@@ -2182,7 +2182,6 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
     """
     has_text = False
     has_reasoning = False
-    reasoning_tail = ""
     tool_slots = OrderedDict()  # toolcall_id -> {id, mapped_name, name, args}
     finish_reason = None
     usage = None
@@ -2268,11 +2267,11 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             rc = obj.get("reasoning_content")
             if isinstance(rc, str) and rc:
                 has_reasoning = True
-                reasoning_tail = (reasoning_tail + rc)[-2000:]
                 yield {"reasoning_content": rc}, None, None
             txt = obj.get("thought")
             if isinstance(txt, str) and txt:
-                has_text = True
+                if txt.strip():
+                    has_text = True
                 yield {"content": txt}, None, None
             continue
 
@@ -2362,6 +2361,16 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 cont_resp.close()
             return
 
+    finish_is_length = finish_reason in ("length", "max_tokens")
+    if not tool_slots and not has_text and not (has_reasoning and finish_is_length):
+        if state is not None:
+            _invalidate_v3_session_group(state.key)
+            if store is not None:
+                store.invalidate(state)
+        st = 400 if is_content_policy_error(finish_reason) else 502
+        raise upstream_error_cls(
+            st, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason, reasoning_only=has_reasoning))
+
     # Persist updated session history for subsequent user follow-ups
     if state is not None and state.history_id_list and store is not None:
         state.turn_count = turn_count
@@ -2388,19 +2397,11 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif has_text:
-        finish_reason = finish_reason or "stop"
-    elif has_reasoning:
-        if finish_reason == "length":
-            fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
-        else:
-            tail = reasoning_tail.strip()
-            fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
-        yield {"content": fallback_txt}, None, None
-        finish_reason = finish_reason or "stop"
+        finish_reason = "length" if finish_is_length else (finish_reason or "stop")
     else:
-        st = 400 if is_content_policy_error(finish_reason) else 502
-        raise upstream_error_cls(
-            st, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason))
+        fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
+        yield {"content": fallback_txt}, None, None
+        finish_reason = "length"
 
     yield {}, finish_reason, None
     if usage is not None:

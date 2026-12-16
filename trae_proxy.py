@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.4"
+VERSION = "1.14.5"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -5489,6 +5489,9 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
     hold_frames = 0      # 连续未增长的帧数（空转保护，issue #16/#36 后续）
     finished = None      # 暂存的收尾帧：(payload, 原 finish_reason)
     recovered = False
+    has_reasoning = False
+    has_text = False
+    has_tools = False
     meta = {"id": None, "model": None, "created": None}
 
     for raw in frames:
@@ -5514,15 +5517,22 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
         choice = (choices[0] if choices and isinstance(choices[0], dict)
                   else {})
         delta = choice.get("delta") or {}
+        if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+            has_reasoning = True
+        if delta.get("tool_calls"):
+            has_tools = True
         piece_raw = delta.get("content")
         piece = piece_raw if isinstance(piece_raw, str) else ""
         fin = choice.get("finish_reason")
         if piece_raw is not None and not isinstance(piece_raw, str):
             # 非字符串 content（罕见）：不参与暂存判断，原样透传
             if hold is not None:
+                if hold.strip():
+                    has_text = True
                 yield _leak_chunk_frame(meta, {"content": hold})
                 hold = None
                 hold_frames = 0
+            has_text = True
             yield raw
             continue
         if hold is not None:
@@ -5546,6 +5556,8 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
                     log("released oversized leak hold (%d chars / %d frames) "
                         "— fail-open" % (len(hold), hold_frames),
                         level="WARN", tag="chat")
+                    if hold.strip():
+                        has_text = True
                     yield _leak_chunk_frame(meta, {"content": hold})
                     hold = None
                     hold_frames = 0
@@ -5574,6 +5586,8 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
             # 可恢复，但必须让发生率可见，而不是静默失真）。
             _log_unrecovered_leak(hold, "stream-falsified")
             # 证伪：暂存整段补发为普通正文
+            if hold.strip():
+                has_text = True
             yield _leak_chunk_frame(meta, {"content": hold})
             hold = None
             hold_frames = 0
@@ -5593,6 +5607,8 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
             _emit16, _hold16 = _find_marker_split(piece)
             if _hold16:
                 if _emit16:
+                    if _emit16.strip():
+                        has_text = True
                     yield _leak_chunk_frame(meta, {"content": _emit16})
                 hold = _hold16
                 hold_frames = 1
@@ -5609,8 +5625,14 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
                     # 去掉 content，否则同一段内容会被发两次（issue #16）。
                     finished = (_frame_without_content(payload), fin)
                 continue
+            if piece.strip():
+                has_text = True
             if fin:
-                yield _leak_chunk_frame(meta, {"content": piece}, fin)
+                if has_text or has_tools or not has_reasoning:
+                    yield _leak_chunk_frame(meta, {"content": piece}, fin)
+                else:
+                    yield _leak_chunk_frame(meta, {"content": piece})
+                    finished = (_frame_without_content(payload), fin)
             else:
                 yield _leak_chunk_frame(meta, {"content": piece})
             continue
@@ -5628,6 +5650,8 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
                     "function": call.get("function") or {},
                 }]})
             if clean:
+                if clean.strip():
+                    has_text = True
                 yield _leak_chunk_frame(meta, {"content": clean})
         elif _echo_with_bad_args(hold, allowed_names):
             # issue #37（fail-closed）**必须先于 #9/#11 判定**：坏参数块的外层
@@ -5655,7 +5679,16 @@ def _recover_leaked_tool_calls_inner(frames, allowed_names=None):
         else:
             # issue #49 方向 C：认不出但**看起来就是协议回声**的，必须留痕。
             _log_unrecovered_leak(hold, "stream")
+            if hold.strip():
+                has_text = True
             yield _leak_chunk_frame(meta, {"content": hold})
+    fin_eff = finished[1] if finished is not None else None
+    if (has_reasoning and not has_text and not has_tools and not recovered
+            and fin_eff not in ("length", "max_tokens")):
+        raise UpstreamStatus(
+            400 if _is_content_policy_error(fin_eff) else 502,
+            "chat stream returned empty content (reasoning only; finish=%s)" % (fin_eff or "-"),
+        )
     if finished is not None:
         payload, fin = finished
         if recovered:
@@ -7384,7 +7417,6 @@ def _solo_deltas(resp):
         return
     has_text = False
     has_reasoning = False
-    reasoning_tail = ""
     tool_slots = {}
     finish_reason = None
     usage = None
@@ -7440,10 +7472,11 @@ def _solo_deltas(resp):
             rtxt = str(event["reasoning_content"])
             delta["reasoning_content"] = rtxt
             has_reasoning = True
-            reasoning_tail = (reasoning_tail + rtxt)[-2000:]
         if event.get("response"):
-            delta["content"] = str(event["response"])
-            has_text = True
+            rtxt_out = str(event["response"])
+            delta["content"] = rtxt_out
+            if rtxt_out.strip():
+                has_text = True
         if delta:
             yield delta, None, None
         # 上游 tool_calls 是增量帧：首帧给 id/name，后续帧只给 arguments 片段
@@ -7496,19 +7529,20 @@ def _solo_deltas(resp):
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif not has_text:
-        if has_reasoning:
-            if finish_reason == "length":
-                fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
-            else:
-                tail = reasoning_tail.strip()
-                fallback_txt = tail if tail else "（模型思考已完成，未输出额外正文。）"
+        if has_reasoning and finish_reason in ("length", "max_tokens"):
+            fallback_txt = "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"
             yield {"content": fallback_txt}, None, None
+            finish_reason = "length"
         else:
+            if has_reasoning:
+                detail = "solo returned empty content (reasoning only; finish=%s)" % (finish_reason or "-")
+            elif finish_reason and finish_reason != "stop":
+                detail = "solo returned empty content (finish=%s)" % finish_reason
+            else:
+                detail = "solo returned empty content"
             raise UpstreamStatus(
                 400 if _is_content_policy_error(finish_reason) else 502,
-                "solo returned empty content (finish=%s)" % (finish_reason or "-")
-                if finish_reason and finish_reason != "stop"
-                else "solo returned empty content",
+                detail,
             )
     # Wire order matches the buffered replay and OpenAI: the finish chunk comes
     # first, then the standalone usage chunk (choices=[]) as the last data frame.
@@ -8805,8 +8839,13 @@ def friendly_upstream_error(code, detail):
                 "请检查/缩短输入（系统提示词、超长历史、工具输出或粘贴文本）后重试。上游详情：%s"
                 % detail[:300],
                 "content_policy_rejected")
-    # 0.8) v1.14.1：上游空返回（HTTP 200 但无任何正文/思考/工具调用）
+    # 0.8) v1.14.1：上游空返回（HTTP 200 但无任何正文/工具调用）
     if EMPTY_CONTENT_MARKER in detail:
+        if "reasoning only" in detail:
+            return ("上游仅输出了思考过程，未返回正文或工具调用（可能因上游流提前中断或未产出有效动作）："
+                    "网关已拒绝将思考过程伪装为最终回复；账号未被冷却，其他会话不受影响，请重试该轮。"
+                    "上游详情：%s" % detail[:300],
+                    "upstream_empty_response")
         return ("上游返回空内容（HTTP 200，但未产出任何正文/思考/工具调用）："
                 "常见于上游内容安全审核静默拦截，或上游单次异常。网关已自动重试 1 次；"
                 "账号未被冷却，其他会话不受影响。若同一输入反复出现，请调整输入内容"
@@ -9671,6 +9710,9 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
             raise UpstreamStatus(502, "SOLO stream interrupted: %s" % exc) from exc
         return
 
+    has_reasoning = False
+    has_text = False
+    has_tools = False
     for event, data in iter_trae_events(resp):
         obj = data if isinstance(data, dict) else {}
         if event == "error" or (event == "message"
@@ -9696,16 +9738,22 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
         if event in ("output", "message"):
             reasoning = obj.get("reasoning_content")
             if isinstance(reasoning, str) and reasoning:
+                has_reasoning = True
                 yield frame({"reasoning_content": reasoning})
             # 上游原生 tool_calls（当前协议未见，防御性支持）
             native = obj.get("tool_calls")
             if isinstance(native, list) and native:
                 parsed = _trae_normalise_calls(native, allowed)
                 if parsed:
+                    has_tools = True
                     yield frame(stream.calls_delta(parsed))
             text = obj.get("response")
             if isinstance(text, str) and text:
                 for delta in stream.feed(text):
+                    if isinstance(delta.get("content"), str) and delta["content"].strip():
+                        has_text = True
+                    if delta.get("tool_calls"):
+                        has_tools = True
                     yield frame(delta)
             continue
         if event == "notify_usage":
@@ -9723,10 +9771,23 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
             continue
         if event == "done":
             for delta in stream.flush():
+                if isinstance(delta.get("content"), str) and delta["content"].strip():
+                    has_text = True
+                if delta.get("tool_calls"):
+                    has_tools = True
                 yield frame(delta)
             finish = str(obj.get("finish_reason") or "stop") or "stop"
-            if stream.emitted:
+            if stream.emitted or has_tools:
                 finish = "tool_calls"
+            elif has_reasoning and not has_text:
+                if finish in ("length", "max_tokens"):
+                    yield frame({"content": "（模型思考过程已达到单轮输出上限，未及输出最终正文；请发送“继续”或适当降低思考强度后继续。）"})
+                    finish = "length"
+                else:
+                    raise UpstreamStatus(
+                        400 if _is_content_policy_error(finish) else 502,
+                        "llm_raw_chat returned empty content (reasoning only; finish=%s)" % (finish or "-"),
+                    )
             yield frame({}, finish_reason=finish)
             return
         if event == "error":
@@ -9737,8 +9798,17 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
 
     # 流提前结束（缺 done 帧）：flush 缓冲并给出终态，客户端不会挂死
     for delta in stream.flush():
+        if isinstance(delta.get("content"), str) and delta["content"].strip():
+            has_text = True
+        if delta.get("tool_calls"):
+            has_tools = True
         yield frame(delta)
-    yield frame({}, finish_reason="tool_calls" if stream.emitted else "stop")
+    if has_reasoning and not has_text and not has_tools and not stream.emitted:
+        raise UpstreamStatus(
+            502,
+            "llm_raw_chat returned empty content (reasoning only; finish=-)",
+        )
+    yield frame({}, finish_reason="tool_calls" if (stream.emitted or has_tools) else "stop")
 
 
 def aggregate_stream(resp, model, resp_id=None, holder=None, allowed_names=None):
@@ -9886,6 +9956,11 @@ def aggregate_stream(resp, model, resp_id=None, holder=None, allowed_names=None)
     elif finish == "tool_calls":
         # 占位被全部过滤掉 -> 降级为正常结束，防止客户端无限挂起
         finish = "stop"
+    if reasoning and not (message.get("content") or "").strip() and not tool_calls_map and finish not in ("length", "max_tokens"):
+        raise UpstreamStatus(
+            400 if _is_content_policy_error(finish) else 502,
+            "aggregate stream returned empty content (reasoning only; finish=%s)" % (finish or "-"),
+        )
     out = {
         "id": resp_id or "chatcmpl-trae",
         "object": "chat.completion",
@@ -10395,11 +10470,12 @@ def chat_to_response(chat_obj, model, custom_names=None, namespaces=None):
                          "annotations": []}] if text else [],
         })
     finish = choice.get("finish_reason") or "stop"
+    is_length = finish in ("length", "max_tokens")
     obj = {
         "id": _new_id("resp_"),
         "object": "response",
         "created_at": int(time.time()),
-        "status": "completed" if finish != "length" else "incomplete",
+        "status": "incomplete" if is_length else "completed",
         "model": model,
         "output": output,
         "output_text": text,
@@ -10411,7 +10487,7 @@ def chat_to_response(chat_obj, model, custom_names=None, namespaces=None):
     u = _responses_usage(chat_obj.get("usage"))
     if u:
         obj["usage"] = u
-    if finish == "length":
+    if is_length:
         obj["incomplete_details"] = {"reason": "max_output_tokens"}
     return obj
 
@@ -10834,6 +10910,11 @@ def stream_responses_events(inner_lines, model, holder):
             })
             yield ev("response.output_item.done",
                      {"output_index": out_idx, "item": fc_item})
+    if reason_index is not None and not full_text.strip() and not tool_calls_map and not dsml_calls and finish not in ("length", "max_tokens"):
+        raise UpstreamStatus(
+            400 if _is_content_policy_error(finish) else 502,
+            "responses stream returned empty content (reasoning only; finish=%s)" % (finish or "-"),
+        )
     # 3. 有文本或没有任何输出项时，补 message 项
     has_other_items = any(o for o in outputs if o)
     if msg_index is not None or full_text or not has_other_items:
@@ -10865,9 +10946,10 @@ def stream_responses_events(inner_lines, model, holder):
         outputs[msg_index] = msg_item("completed")
         yield ev("response.output_item.done",
                  {"output_index": msg_index, "item": outputs[msg_index]})
-    status = "completed" if finish != "length" else "incomplete"
+    is_length = finish in ("length", "max_tokens")
+    status = "incomplete" if is_length else "completed"
     final = resp_obj(status)
-    if finish == "length":
+    if is_length:
         final["incomplete_details"] = {"reason": "max_output_tokens"}
     yield ev("response." + status, {"response": final})
 
@@ -12665,6 +12747,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._handle_agent_ui({**payload, "model": model}, responses_mode=False)
             record_error(model, 502, str(exc)[:200],
                          elapsed_ms=int((time.monotonic()-started)*1000))
+            if _is_empty_content_error(str(exc)):
+                msg, etype = friendly_upstream_error(502, str(exc))
+                return self._error(502, msg, etype)
             return self._error(502, "Trae SOLO upstream failed: %s" % exc, "upstream_error")
         effort_requested = requested_effort(payload)
         effort_sent = normalize_reasoning_effort(
