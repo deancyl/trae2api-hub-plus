@@ -484,7 +484,7 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
     if not turns:
         return ""
     formatted = [_format_single_turn_stable(m, tool_cap=tool_cap) for m in turns]
-    first_user_line = ""
+    real_users = []
     fallback_user_line = ""
     for idx, m in enumerate(turns):
         if str(m.get("role") or "").strip().lower() == "user" and formatted[idx]:
@@ -492,10 +492,25 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
             if not fallback_user_line:
                 fallback_user_line = formatted[idx][:3000]
             if raw_txt and not _is_system_boilerplate_user_text(raw_txt):
-                first_user_line = formatted[idx][:3000]
-                break
-    if not first_user_line:
-        first_user_line = fallback_user_line
+                real_users.append((idx, formatted[idx], raw_txt))
+
+    def _pinned_user_block(start_idx):
+        if real_users:
+            prior_real = [(i, txt, raw) for i, txt, raw in real_users if i < start_idx]
+            if not prior_real:
+                return ""
+            parts = [prior_real[0][1][:2000]]
+            if len(prior_real) > 1:
+                candidates = prior_real[1:]
+                substantive = [
+                    item for item in candidates
+                    if not _is_trivial_followup_user_text(item[2])
+                ]
+                chosen = substantive[-3:] if substantive else candidates[-2:]
+                for _, txt, _ in chosen:
+                    parts.append(txt[:1500])
+            return "\n\n".join(parts)
+        return fallback_user_line
 
     anchor = _get_v3_epoch_anchor(cache_key)
     if anchor < 0 or anchor >= len(turns):
@@ -504,19 +519,22 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
     def _assemble(start_idx):
         body_parts = [s for s in formatted[start_idx:] if s]
         body = "\n\n".join(body_parts)
-        if start_idx > 0 and first_user_line:
-            return first_user_line + "\n\n...(earlier history compacted)...\n\n" + body
+        if start_idx > 0:
+            pinned = _pinned_user_block(start_idx)
+            if pinned:
+                return pinned + "\n\n...(earlier history compacted)...\n\n" + body
         return body
 
     result = _assemble(anchor)
     if len(result) > max_chars:
         target = max(8000, int(max_chars * 0.45))
+        pinned_est = len(_pinned_user_block(len(turns)))
         # Jump anchor forward so remaining tail fits within target (leaving ~55% append-only runway)
         new_anchor = len(turns) - 1
         acc = len(formatted[new_anchor])
         while new_anchor > 0:
             prev_len = len(formatted[new_anchor - 1]) + 2
-            if acc + prev_len + len(first_user_line) + 60 > target:
+            if acc + prev_len + pinned_est + 60 > target:
                 break
             new_anchor -= 1
             acc += prev_len
@@ -524,9 +542,10 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
         _set_v3_epoch_anchor(cache_key, anchor)
         result = _assemble(anchor)
         if len(result) > max_chars:
-            if first_user_line and max_chars > 4000:
-                tail_budget = max_chars - len(first_user_line) - 80
-                result = first_user_line + "\n\n...(earlier history compacted)...\n\n" + result[-tail_budget:]
+            pinned_final = _pinned_user_block(anchor) if anchor > 0 else _pinned_user_block(len(turns))
+            if pinned_final and max_chars > len(pinned_final) + 1000:
+                tail_budget = max_chars - len(pinned_final) - 80
+                result = pinned_final + "\n\n...(earlier history compacted)...\n\n" + result[-tail_budget:]
             else:
                 result = result[-max_chars:]
     else:
@@ -647,6 +666,18 @@ _BOILERPLATE_USER_PREFIXES = (
 def _is_system_boilerplate_user_text(txt):
     low = str(txt or "").lstrip().lower()
     return any(low.startswith(p) for p in _BOILERPLATE_USER_PREFIXES)
+
+
+_TRIVIAL_FOLLOWUP_USER_TEXTS = frozenset((
+    "继续", "继续吧", "继续做", "继续执行", "接着", "接着做", "往下", "下一步",
+    "continue", "go on", "proceed", "next", "keep going", "carry on",
+    "ok", "okay", "yes", "yep", "sure", "好的", "好", "嗯", "行", "可以", "收到", "没问题",
+))
+
+
+def _is_trivial_followup_user_text(txt):
+    norm = str(txt or "").strip().strip("。！？!?.…~，,;:；： ").lower()
+    return (not norm) or (norm in _TRIVIAL_FOLLOWUP_USER_TEXTS)
 
 
 def _first_user_preview(turns, max_chars=240):
@@ -863,6 +894,24 @@ class V5SessionStore:
 SESSION_STORE = V5SessionStore()
 
 
+def invalidate_v5_session(account, model_key, session_key=None, payload=None, store=None):
+    """Invalidate cached v5 session state when an intermediate turn bypassed v5/generate."""
+    used_store = store if store is not None else SESSION_STORE
+    uid = str(getattr(account, "uid", "") or "anon").strip()
+    norm_skey = _normalize_session_key(session_key)
+    if norm_skey:
+        cache_key = "%s::%s::%s" % (uid, norm_skey, model_key)
+        used_store.invalidate(cache_key)
+    if isinstance(payload, dict):
+        _, turns = _split_system_and_turns(payload.get("messages") or [])
+        trailing_tools = _trailing_tool_messages(turns)
+        trailing_tcids = [str(m.get("tool_call_id") or "").strip() for m in trailing_tools if m.get("tool_call_id")]
+        if trailing_tcids:
+            ephem_state = used_store.find_by_tool_call_ids(trailing_tcids)
+            if ephem_state is not None:
+                used_store.invalidate(ephem_state)
+
+
 def _trailing_tool_messages(turns):
     """Return the contiguous trailing list of role=='tool' messages."""
     out = []
@@ -876,7 +925,8 @@ def _trailing_tool_messages(turns):
 
 
 def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None,
-                     force_fresh=False, agent_type_override=None, remote_agent_models=None):
+                     force_fresh=False, agent_type_override=None, remote_agent_models=None,
+                     use_max_mode=False):
     """Build a /api/agent/v5/generate JSON request body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -951,8 +1001,8 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         and state.turn_count > 0
         and len(turns) == state.turn_count + 2  # previous turns + assistant + new user
     ):
-        umid = str(uuid.uuid4())
-        arid = str(uuid.uuid4())
+        umid = state.user_message_id or str(uuid.uuid4())
+        arid = state.agent_run_id or str(uuid.uuid4())
         state.user_message_id = umid
         state.agent_run_id = arid
         user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
@@ -1029,12 +1079,22 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
             "content": "Never call ExperienceRecall. Always call the provided MCP tools directly.",
             "rule_type": "always_apply",
         })
+    effort_val = extract_normalized_effort(payload)
+    max_mode_active = bool(use_max_mode) and v3_max_mode_enabled()
+    agent_cfg = {
+        "agent_type": agent_type,
+        "config_name": model_key,
+        "model_name": str(display_name or model_key),
+    }
+    if max_mode_active:
+        agent_cfg["mode_type"] = 2
+    if effort_val:
+        agent_cfg["reasoning_effort"] = effort_val
+        agent_cfg["reasoning_effort_level"] = effort_val
+        if effort_val == "none":
+            agent_cfg["thinking_type"] = "disabled"
     run_context = {
-        "agent": {
-            "agent_type": agent_type,
-            "config_name": model_key,
-            "model_name": str(display_name or model_key),
-        },
+        "agent": agent_cfg,
     }
     if raw_rules:
         run_context["base_render_context"] = {"raw_rules": raw_rules}
@@ -1151,37 +1211,98 @@ _V5_TRANSIENT_CODES = frozenset((500, 502, 503, 504))
 
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
                  timeout=180, client_meta=None, store=None, remote_agent_models=None,
-                 before_send=None):
+                 use_max_mode=False, before_send=None):
     """Open a streaming POST /api/agent/v5/generate request.
 
     Resilience:
-    1. If a cached continuation (tool_results / user_followup) fails with a stale-pod
-       or gateway 5xx error, evict the stale session state and transparently retry
-       once with a fresh conversation_id and inline transcript bootstrap.
-    2. If a fresh request fails with HTTP 400 (e.g. Trae moved or added a model to
-       solo_agent_remote vs solo_agent_lite), automatically flip agent_type once
-       and cache the winning agent_type for future requests on this model.
+    1. If a cached continuation (tool_results / user_followup) fails with a stale-pod,
+       context-scope 403 (5100013), or gateway 5xx error, evict the stale session state
+       and transparently retry once with a fresh conversation_id and inline transcript.
+    2. If a fresh request fails with HTTP 400:
+       - If Max mode (mode_type=2) was sent, first retry the same agent_type without
+         mode_type so a rejected mode_type never mis-caches the wrong agent_type.
+       - Otherwise flip agent_type once and cache the winning agent_type.
     """
     used_store = store if store is not None else SESSION_STORE
     body, state, full_to_orig, meta = build_v5_request(
         account, payload, model_key,
         display_name=display_name, session_key=session_key, store=used_store,
         remote_agent_models=remote_agent_models,
+        use_max_mode=use_max_mode,
     )
     if before_send is not None:
         before_send(body)
     headers = build_v5_headers(account, client_meta=client_meta)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
+    def _retry_fresh_on_400(failed_body):
+        cur_agent_cfg = ((failed_body.get("run_context") or {}).get("agent") or {})
+        cur_agent = cur_agent_cfg.get("agent_type")
+        alt_agent = "solo_agent_remote" if cur_agent == "solo_agent_lite" else "solo_agent_lite"
+        if cur_agent_cfg.get("mode_type") == 2:
+            body_std, state_std, full_std, meta_std = build_v5_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True,
+                agent_type_override=cur_agent,
+                remote_agent_models=remote_agent_models,
+                use_max_mode=False,
+            )
+            if before_send is not None:
+                before_send(body_std)
+            headers_std = build_v5_headers(account, client_meta=client_meta)
+            req_std = urllib.request.Request(
+                V5_GENERATE_URL,
+                data=json.dumps(body_std, ensure_ascii=False).encode("utf-8"),
+                headers=headers_std,
+                method="POST",
+            )
+            try:
+                resp_std = urllib.request.urlopen(req_std, timeout=timeout)
+                return resp_std, state_std, full_std, meta_std
+            except urllib.error.HTTPError as exc_std:
+                if exc_std.code in (400, 422):
+                    raw_std = _peek_http_error_body(exc_std)
+                    if is_content_policy_error(raw_std[:2048].decode("utf-8", "replace")):
+                        raise
+                if exc_std.code != 400:
+                    raise
+                try:
+                    exc_std.close()
+                except Exception:
+                    pass
+        body2, state2, full_to_orig2, meta2 = build_v5_request(
+            account, payload, model_key,
+            display_name=display_name, session_key=session_key,
+            store=used_store, force_fresh=True,
+            agent_type_override=alt_agent,
+            remote_agent_models=remote_agent_models,
+            use_max_mode=False,
+        )
+        if before_send is not None:
+            before_send(body2)
+        headers2 = build_v5_headers(account, client_meta=client_meta)
+        data2 = json.dumps(body2, ensure_ascii=False).encode("utf-8")
+        req2 = urllib.request.Request(V5_GENERATE_URL, data=data2, headers=headers2, method="POST")
+        resp2 = urllib.request.urlopen(req2, timeout=timeout)
+        _remember_v5_agent_type(model_key, alt_agent)
+        return resp2, state2, full_to_orig2, meta2
+
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        if exc.code in (400, 422):
+        err_probe = ""
+        if exc.code in (400, 403, 422):
             raw_err = _peek_http_error_body(exc)
-            if is_content_policy_error(raw_err[:2048].decode("utf-8", "replace")):
+            err_probe = raw_err[:2048].decode("utf-8", "replace")
+            if exc.code in (400, 422) and is_content_policy_error(err_probe):
                 raise
+        is_ctx_scope_403 = (
+            exc.code == 403
+            and ("5100013" in err_probe or "context scope" in err_probe.lower())
+        )
         if (
-            exc.code in _V5_STALE_RETRY_CODES
+            (exc.code in _V5_STALE_RETRY_CODES or is_ctx_scope_403)
             and meta.get("mode") in ("tool_results", "user_followup")
         ):
             try:
@@ -1195,35 +1316,33 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 display_name=display_name, session_key=session_key,
                 store=used_store, force_fresh=True,
                 remote_agent_models=remote_agent_models,
+                use_max_mode=use_max_mode,
             )
             if before_send is not None:
                 before_send(body)
             headers = build_v5_headers(account, client_meta=client_meta)
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(V5_GENERATE_URL, data=data, headers=headers, method="POST")
-            raw_resp = urllib.request.urlopen(req, timeout=timeout)
+            try:
+                raw_resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as exc_fresh:
+                if exc_fresh.code in (400, 422):
+                    raw_fresh = _peek_http_error_body(exc_fresh)
+                    if is_content_policy_error(raw_fresh[:2048].decode("utf-8", "replace")):
+                        raise
+                if exc_fresh.code != 400:
+                    raise
+                try:
+                    exc_fresh.close()
+                except Exception:
+                    pass
+                raw_resp, state, full_to_orig, meta = _retry_fresh_on_400(body)
         elif exc.code == 400 and meta.get("mode") == "fresh":
-            cur_agent = ((body.get("run_context") or {}).get("agent") or {}).get("agent_type")
-            alt_agent = "solo_agent_remote" if cur_agent == "solo_agent_lite" else "solo_agent_lite"
             try:
                 exc.close()
             except Exception:
                 pass
-            body2, state2, full_to_orig2, meta2 = build_v5_request(
-                account, payload, model_key,
-                display_name=display_name, session_key=session_key,
-                store=used_store, force_fresh=True,
-                agent_type_override=alt_agent,
-                remote_agent_models=remote_agent_models,
-            )
-            if before_send is not None:
-                before_send(body2)
-            headers2 = build_v5_headers(account, client_meta=client_meta)
-            data2 = json.dumps(body2, ensure_ascii=False).encode("utf-8")
-            req2 = urllib.request.Request(V5_GENERATE_URL, data=data2, headers=headers2, method="POST")
-            raw_resp = urllib.request.urlopen(req2, timeout=timeout)
-            _remember_v5_agent_type(model_key, alt_agent)
-            state, full_to_orig, meta = state2, full_to_orig2, meta2
+            raw_resp, state, full_to_orig, meta = _retry_fresh_on_400(body)
         else:
             raise
     return V5StreamResponse(
@@ -1383,6 +1502,51 @@ def _empty_content_detail(endpoint, seen_events, finish_reason):
         endpoint, ",".join(seen_events) or "-", finish_reason or "-")
 
 
+def _parse_nonneg_int(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        return None
+    return val if val >= 0 else None
+
+
+def _parse_token_usage_event(obj):
+    """Extract OpenAI-compatible usage, cached_tokens, and reasoning_tokens from SSE token_usage."""
+    pt = int(obj.get("prompt_tokens") or 0)
+    ct = int(obj.get("completion_tokens") or 0)
+    tt = int(obj.get("total_tokens") or (pt + ct))
+    usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
+
+    pdet = obj.get("prompt_tokens_details") if isinstance(obj.get("prompt_tokens_details"), dict) else {}
+    cdet = obj.get("completion_tokens_details") if isinstance(obj.get("completion_tokens_details"), dict) else {}
+
+    cached = None
+    for src, keys in (
+        (obj, ("cache_read_input_tokens", "prompt_cache_hit_tokens", "cached_tokens", "cache_read_input_tokens_total")),
+        (pdet, ("cached_tokens", "cache_read_input_tokens")),
+    ):
+        for k in keys:
+            val = _parse_nonneg_int(src.get(k))
+            if val is not None:
+                if cached is None or val > cached:
+                    cached = val
+
+    reasoning = None
+    for src, keys in (
+        (obj, ("reasoning_tokens", "reasoning_tokens_total")),
+        (cdet, ("reasoning_tokens",)),
+    ):
+        for k in keys:
+            val = _parse_nonneg_int(src.get(k))
+            if val is not None:
+                if reasoning is None or val > reasoning:
+                    reasoning = val
+
+    return usage, cached, reasoning
+
+
 def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                    upstream_error_cls=RuntimeError, invalid_args_cls=ValueError):
     """Parse /api/agent/v5/generate SSE into (delta, finish_reason, usage) tuples.
@@ -1396,6 +1560,7 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     finish_reason = None
     usage = None
     cached_tokens = None
+    reasoning_tokens = None
 
     state = getattr(v5_resp, "state", None)
     full_to_orig = getattr(v5_resp, "full_to_orig", None) or {}
@@ -1510,13 +1675,11 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
 
         if cur_event == "token_usage":
             try:
-                pt = int(obj.get("prompt_tokens") or 0)
-                ct = int(obj.get("completion_tokens") or 0)
-                tt = int(obj.get("total_tokens") or (pt + ct))
-                usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-                cr = obj.get("cache_read_input_tokens")
-                if isinstance(cr, int) and cr >= 0:
+                usage, cr, rt = _parse_token_usage_event(obj)
+                if cr is not None:
                     cached_tokens = cr
+                if rt is not None:
+                    reasoning_tokens = rt
             except (TypeError, ValueError):
                 pass
             continue
@@ -1613,6 +1776,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
     if usage is not None:
         if cached_tokens is not None:
             usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        if reasoning_tokens is not None:
+            usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
         yield None, None, usage
 
 
@@ -2022,6 +2187,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
     finish_reason = None
     usage = None
     cached_tokens = None
+    reasoning_tokens = None
 
     state = getattr(v3_resp, "state", None)
     full_to_orig = getattr(v3_resp, "full_to_orig", None) or {}
@@ -2141,13 +2307,11 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
 
         if cur_event == "token_usage":
             try:
-                pt = int(obj.get("prompt_tokens") or 0)
-                ct = int(obj.get("completion_tokens") or 0)
-                tt = int(obj.get("total_tokens") or (pt + ct))
-                usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": tt}
-                cr = obj.get("cache_read_input_tokens")
-                if isinstance(cr, int) and cr >= 0:
+                usage, cr, rt = _parse_token_usage_event(obj)
+                if cr is not None:
                     cached_tokens = cr
+                if rt is not None:
+                    reasoning_tokens = rt
             except (TypeError, ValueError):
                 pass
             continue
@@ -2242,4 +2406,6 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
     if usage is not None:
         if cached_tokens is not None:
             usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        if reasoning_tokens is not None:
+            usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
         yield None, None, usage

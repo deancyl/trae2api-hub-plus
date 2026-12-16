@@ -2207,6 +2207,536 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(cap_resp[0][0], 400)
         self.assertEqual(cap_resp[0][2], "content_policy_rejected")
 
+    def test_v5_forwards_max_mode_and_reasoning_effort_and_retries_without_max_on_400(self):
+        """build_v5_request must forward mode_type=2 & reasoning_effort into run_context.agent,
+        and open_v5_chat must retry same agent_type without mode_type before flipping agent_type."""
+        V5.clear_agent_type_cache()
+        p_high = {
+            "model": "DeepSeek-V4.1-Flash",
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        b_high, _, _, _ = V5.build_v5_request(
+            self.acc, p_high, "deepseek-v4.1-flash", display_name="DeepSeek-V4.1-Flash",
+            store=self.store, use_max_mode=True,
+        )
+        ag_high = b_high["run_context"]["agent"]
+        self.assertEqual(ag_high["mode_type"], 2)
+        self.assertEqual(ag_high["reasoning_effort"], "high")
+        self.assertEqual(ag_high["reasoning_effort_level"], "high")
+        self.assertNotIn("thinking_type", ag_high)
+
+        p_none = {
+            "model": "DeepSeek-V4.1-Flash",
+            "reasoning_effort": "none",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        b_none, _, _, _ = V5.build_v5_request(
+            self.acc, p_none, "deepseek-v4.1-flash", display_name="DeepSeek-V4.1-Flash",
+            store=self.store, use_max_mode=False,
+        )
+        ag_none = b_none["run_context"]["agent"]
+        self.assertNotIn("mode_type", ag_none)
+        self.assertEqual(ag_none["thinking_type"], "disabled")
+        self.assertEqual(ag_none["reasoning_effort"], "none")
+        self.assertEqual(ag_none["reasoning_effort_level"], "none")
+
+        # open_v5_chat HTTP 400 with mode_type=2 retries same agent_type without mode_type first
+        import io
+        import urllib.error
+
+        seen = []
+
+        def fake_urlopen(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            ag = body["run_context"]["agent"]
+            seen.append((ag.get("agent_type"), ag.get("mode_type")))
+            if ag.get("mode_type") == 2:
+                raise urllib.error.HTTPError(
+                    V5.V5_GENERATE_URL, 400, "Bad Request", {},
+                    io.BytesIO(b'{"code":4001,"message":"mode_type not supported"}'),
+                )
+            return FakeStream([
+                "event:output_text_delta\n",
+                'data:{"delta":"ok"}\n',
+                "event:request_completion\n",
+                'data:{"status":"completed","finish_reason":"stop"}\n',
+            ])
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            resp = V5.open_v5_chat(
+                self.acc, p_high, "deepseek-v4.1-flash",
+                display_name="DeepSeek-V4.1-Flash", store=self.store, use_max_mode=True,
+            )
+            resp.close()
+        self.assertEqual(seen, [("solo_agent_lite", 2), ("solo_agent_lite", None)])
+        # Agent type cache must NOT have been flipped to solo_agent_remote
+        self.assertEqual(V5.resolve_v5_agent_type("deepseek-v4.1-flash"), "solo_agent_lite")
+
+    def test_v5_user_followup_preserves_turn_ids_and_recovers_on_403_context_scope(self):
+        """Case 2 user_followup must preserve user_message_id/agent_run_id (preventing 5100013),
+        and open_v5_chat must recover fresh on HTTP 403 context scope while not swallowing 4031 quota."""
+        import io
+        import urllib.error
+
+        p1 = {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "turn 1"}]}
+        b1, st1, f2o1, m1 = V5.build_v5_request(
+            self.acc, p1, "minimax-m4", session_key="thr-fu", store=self.store,
+        )
+        orig_umid = b1["turn"]["user_message_id"]
+        orig_arid = b1["turn"]["agent_run_id"]
+        sse1 = [
+            "event:context_config\n", 'data:{"context_id":"ctx_fu_1"}\n',
+            "event:history\n", 'data:{"history":{"history_id":"h1"}}\n',
+            "event:output_text_delta\n", 'data:{"delta":"reply 1"}\n',
+            "event:request_completion\n", 'data:{"status":"completed","finish_reason":"stop"}\n',
+        ]
+        list(V5.iter_v5_deltas(V5.V5StreamResponse(FakeStream(sse1), st1, f2o1, m1["turn_count"], store=self.store)))
+
+        p2 = {
+            "model": "MiniMax-M4",
+            "messages": [
+                {"role": "user", "content": "turn 1"},
+                {"role": "assistant", "content": "reply 1"},
+                {"role": "user", "content": "turn 2"},
+            ],
+        }
+        b2, _, _, m2 = V5.build_v5_request(
+            self.acc, p2, "minimax-m4", session_key="thr-fu", store=self.store,
+        )
+        self.assertEqual(m2["mode"], "user_followup")
+        self.assertEqual(b2["turn"]["user_message_id"], orig_umid)
+        self.assertEqual(b2["turn"]["agent_run_id"], orig_arid)
+
+        # Simulate HTTP 403 5100013 context scope -> retries fresh
+        modes_seen = []
+
+        def fake_403_scope(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            is_cont = "context_id" in body
+            modes_seen.append("cont" if is_cont else "fresh")
+            if is_cont:
+                raise urllib.error.HTTPError(
+                    V5.V5_GENERATE_URL, 403, "Forbidden", {},
+                    io.BytesIO(b'{"code":5100013,"message":"context scope does not match the request"}'),
+                )
+            return FakeStream([
+                "event:output_text_delta\n", 'data:{"delta":"recovered"}\n',
+                "event:request_completion\n", 'data:{"status":"completed","finish_reason":"stop"}\n',
+            ])
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_403_scope):
+            resp = V5.open_v5_chat(self.acc, p2, "minimax-m4", session_key="thr-fu", store=self.store)
+            resp.close()
+        self.assertEqual(modes_seen, ["cont", "fresh"])
+
+    def test_v5_and_v3_agent_parse_reasoning_tokens_and_cached_tokens(self):
+        """Both iter_v5_deltas and iter_v3_agent_deltas must emit completion_tokens_details.reasoning_tokens
+        and prompt_tokens_details.cached_tokens, and trae_proxy.usage_fields must record them."""
+        st = V5.V5SessionState("k-usage", "conv-u")
+        sse_v5 = [
+            "event:output_text_delta\n", 'data:{"delta":"done"}\n',
+            "event:token_usage\n",
+            'data:{"prompt_tokens":3592,"completion_tokens":63,"total_tokens":3655,'
+            '"cache_read_input_tokens":1200,"reasoning_tokens":60}\n',
+            "event:request_completion\n", 'data:{"status":"completed","finish_reason":"stop"}\n',
+        ]
+        chunks_v5 = list(V5.iter_v5_deltas(V5.V5StreamResponse(FakeStream(sse_v5), st, {}, 1, store=self.store)))
+        u_v5 = [u for _, _, u in chunks_v5 if u is not None][0]
+        self.assertEqual(u_v5["prompt_tokens_details"], {"cached_tokens": 1200})
+        self.assertEqual(u_v5["completion_tokens_details"], {"reasoning_tokens": 60})
+        fields, meta = P.usage_fields(u_v5)
+        self.assertEqual(fields["reasoning_tokens"], 60)
+        self.assertEqual(fields["cached_tokens"], 1200)
+        self.assertTrue(meta["cached_reported"])
+
+        # Also check v3/create_agent_task with reasoning_tokens_total fallback & bool rejection
+        sse_v3 = [
+            "event:thought\n", 'data:{"thought":"ok"}\n',
+            "event:token_usage\n",
+            'data:{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,'
+            '"cache_read_input_tokens":false,"prompt_cache_hit_tokens":"400","reasoning_tokens_total":35}\n',
+            "event:turn_completion\n", 'data:{"finish_reason":"stop"}\n',
+        ]
+        chunks_v3 = list(V5.iter_v3_agent_deltas(V5.V3AgentStreamResponse(FakeStream(sse_v3), st, {}, 1, store=self.store)))
+        u_v3 = [u for _, _, u in chunks_v3 if u is not None][0]
+        self.assertEqual(u_v3["prompt_tokens_details"], {"cached_tokens": 400})
+        self.assertEqual(u_v3["completion_tokens_details"], {"reasoning_tokens": 35})
+
+    def test_compact_solo_active_image_payload_prevents_spike_and_preserves_tool_pairs(self):
+        """Long threads calling view_image must compact old history before v3/llm_utils_chat
+        while preserving root goal, valid assistant/tool pairs, and the active image untouched."""
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        # 1. Short payload is untouched
+        short_payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": png}}]},
+            ],
+        }
+        out_s, compacted_s, _, _ = P._compact_solo_active_image_payload(short_payload, max_chars=20000)
+        self.assertFalse(compacted_s)
+        self.assertIs(out_s, short_payload)
+
+        # 2. Long 300+ message thread with historical images + huge old tool outputs + active view_image
+        msgs = [
+            {"role": "system", "content": "You are a coding agent."},
+            {"role": "user", "content": "ROOT_GOAL: fix the layout bug in header.tsx"},
+        ]
+        for i in range(120):
+            cid = f"call_old_{i}"
+            msgs.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": cid, "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"cat big.log"}'}}],
+            })
+            if i == 5:
+                # Historical image in older turn should be stripped
+                msgs.append({
+                    "role": "tool", "tool_call_id": cid,
+                    "content": [{"type": "text", "text": "old screenshot"}, {"type": "image_url", "image_url": {"url": png}}],
+                })
+            else:
+                msgs.append({"role": "tool", "tool_call_id": cid, "content": f"LOG_{i}_" + ("x" * 3000)})
+        # Active view_image turn at tail
+        msgs.append({
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": "call_view_active", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"screen.png"}'}}],
+        })
+        msgs.append({
+            "role": "tool", "tool_call_id": "call_view_active",
+            "content": [{"type": "text", "text": "ACTIVE_IMAGE_CAPTION"}, {"type": "image_url", "image_url": {"url": png}}],
+        })
+        long_payload = {"model": "DeepSeek-V4.1-Flash", "messages": msgs}
+
+        out_l, compacted_l, orig_c, new_c = P._compact_solo_active_image_payload(long_payload, max_chars=24000)
+        self.assertTrue(compacted_l)
+        self.assertGreater(orig_c, 300000)
+        self.assertLessEqual(new_c, 26000)
+        self.assertLess(len(out_l["messages"]), 40)
+
+        # Root goal preserved, active view_image preserved, and _solo_messages succeeds with ZERO orphan errors!
+        solo_msgs = P._solo_messages(out_l)
+        serialized = json.dumps(solo_msgs, ensure_ascii=False)
+        self.assertIn("ROOT_GOAL: fix the layout bug", serialized)
+        self.assertIn("ACTIVE_IMAGE_CAPTION", serialized)
+        self.assertEqual(serialized.count(png), 1)  # ONLY the active image survives!
+
+    def test_compact_image_preserves_root_user_keeps_system_top_bounds_multipart_and_parallel_tools(self):
+        """Compaction must:
+        1) Always keep a compacted root user message even when fixed_chars nearly fills budget;
+        2) Keep all system messages contiguous at the top (no mid-conversation system injection);
+        3) Bound multi-part list content at the message level, not per part;
+        4) Preserve parallel active tool calls interleaved with developer <image_resize_notice>."""
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        msgs = [
+            {"role": "system", "content": "SYS_" + ("s" * 18000)},
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": f"ROOT_PART_{i}_" + ("r" * 2500)} for i in range(6)],
+            },
+        ]
+        for i in range(30):
+            cid = f"old_c_{i}"
+            msgs.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": cid, "type": "function", "function": {"name": "shell", "arguments": '{"cmd":"ls"}'}}],
+            })
+            msgs.append({
+                "role": "tool", "tool_call_id": cid,
+                "content": [{"type": "text", "text": f"P_{j}_" + ("t" * 1500)} for j in range(5)],
+            })
+        # Parallel active turn: view_image + shell + interleaved developer resize notice + trailing developer notice
+        msgs.extend([
+            {
+                "role": "assistant", "content": None,
+                "tool_calls": [
+                    {"id": "call_img_1", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"a.png"}'}},
+                    {"id": "call_sh_2", "type": "function", "function": {"name": "shell", "arguments": '{"cmd":"pwd"}'}},
+                ],
+            },
+            {
+                "role": "tool", "tool_call_id": "call_img_1",
+                "content": [{"type": "text", "text": "IMG_OK"}, {"type": "image_url", "image_url": {"url": png}}],
+            },
+            {"role": "developer", "content": "<image_resize_notice>resized</image_resize_notice>"},
+            {"role": "tool", "tool_call_id": "call_sh_2", "content": "SHELL_PARALLEL_OK"},
+            {"role": "developer", "content": "<post_turn_notice/>"},
+        ])
+        payload = {"model": "DeepSeek-V4.1-Flash", "messages": msgs}
+        out, compacted, _, _ = P._compact_solo_active_image_payload(payload, max_chars=20000)
+        self.assertTrue(compacted)
+        out_msgs = out["messages"]
+        # 1. All leading system messages must be strictly contiguous at top; no mid-conversation system
+        seen_non_sys = False
+        first_non_sys_role = None
+        for m in out_msgs:
+            r = m["role"]
+            if r != "system":
+                seen_non_sys = True
+                if first_non_sys_role is None:
+                    first_non_sys_role = r
+            else:
+                self.assertFalse(seen_non_sys, f"unexpected mid-conversation system message: {m}")
+        # 2. First non-system message MUST be the compacted root user (never assistant)
+        self.assertEqual(first_non_sys_role, "user")
+        root_msg = [m for m in out_msgs if m["role"] == "user"][0]
+        self.assertLessEqual(P._solo_msg_text_chars(root_msg), 2200)
+        self.assertIn("ROOT_PART_0_", json.dumps(root_msg))
+        # 3. Historical multi-part tool messages are bounded at message level (<= ~2100 chars)
+        hist_tools = [m for m in out_msgs[:-5] if m["role"] == "tool"]
+        for tm in hist_tools:
+            self.assertLessEqual(P._solo_msg_text_chars(tm), 2200)
+        # 4. Both parallel active tool calls & image survive and pass _solo_messages
+        solo_msgs = P._solo_messages(out)
+        ser = json.dumps(solo_msgs, ensure_ascii=False)
+        self.assertIn("IMG_OK", ser)
+        self.assertIn("SHELL_PARALLEL_OK", ser)
+        self.assertEqual(ser.count(png), 1)
+
+    def test_invalidate_v5_session_evicts_ephemeral_by_tcid_and_stale_403_retries_max_400(self):
+        """invalidate_v5_session must evict ephemeral sessions matched by trailing tool_call_id,
+        and stale-continuation 403 recovery must still retry mode_type=2 -> standard on HTTP 400."""
+        import io
+        import urllib.error
+
+        # 1. Ephemeral session (session_key=None) stored with pending_tool_calls
+        ephem = V5.V5SessionState("ephem::u1::deepseek-v4.1-flash::c1", "c1")
+        ephem.context_id = "ctx_ephem"
+        ephem.pending_tool_calls = {"call_ephem_img": "mcp__view_image"}
+        self.store.put(ephem)
+        self.assertIsNotNone(self.store.find_by_tool_call_ids(["call_ephem_img"]))
+        img_payload = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call_ephem_img", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_ephem_img", "content": [{"type": "text", "text": "ok"}]},
+            ],
+        }
+        V5.invalidate_v5_session(self.acc, "deepseek-v4.1-flash", session_key=None, payload=img_payload, store=self.store)
+        self.assertIsNone(self.store.find_by_tool_call_ids(["call_ephem_img"]))
+
+        # 2. Stale 403 5100013 -> fresh with mode_type=2 -> 400 -> retry same agent without mode_type=2 -> 200
+        V5.clear_agent_type_cache()
+        p1 = {"model": "DeepSeek-V4.1-Flash", "messages": [{"role": "user", "content": "hi"}]}
+        b1, st1, f2o1, m1 = V5.build_v5_request(
+            self.acc, p1, "deepseek-v4.1-flash", session_key="thr-403-400", store=self.store, use_max_mode=True,
+        )
+        list(V5.iter_v5_deltas(V5.V5StreamResponse(FakeStream([
+            "event:context_config\n", 'data:{"context_id":"ctx_old"}\n',
+            "event:history\n", 'data:{"history":{"history_id":"h1"}}\n',
+            "event:output_text_delta\n", 'data:{"delta":"r1"}\n',
+            "event:request_completion\n", 'data:{"status":"completed","finish_reason":"stop"}\n',
+        ]), st1, f2o1, m1["turn_count"], store=self.store)))
+
+        p2 = {
+            "model": "DeepSeek-V4.1-Flash",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "r1"},
+                {"role": "user", "content": "next"},
+            ],
+        }
+        seen = []
+
+        def fake_403_then_400_max(req, timeout=180):
+            body = json.loads(req.data.decode("utf-8"))
+            if "context_id" in body:
+                seen.append(("cont", None))
+                raise urllib.error.HTTPError(
+                    V5.V5_GENERATE_URL, 403, "Forbidden", {},
+                    io.BytesIO(b'{"code":5100013,"message":"context scope does not match the request"}'),
+                )
+            ag = body["run_context"]["agent"]
+            seen.append((ag.get("agent_type"), ag.get("mode_type")))
+            if ag.get("mode_type") == 2:
+                raise urllib.error.HTTPError(
+                    V5.V5_GENERATE_URL, 400, "Bad Request", {},
+                    io.BytesIO(b'{"code":4001,"message":"mode_type rejected"}'),
+                )
+            return FakeStream([
+                "event:output_text_delta\n", 'data:{"delta":"recovered"}\n',
+                "event:request_completion\n", 'data:{"status":"completed","finish_reason":"stop"}\n',
+            ])
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_403_then_400_max):
+            resp = V5.open_v5_chat(
+                self.acc, p2, "deepseek-v4.1-flash", session_key="thr-403-400",
+                store=self.store, use_max_mode=True,
+            )
+            resp.close()
+        self.assertEqual(seen, [("cont", None), ("solo_agent_lite", 2), ("solo_agent_lite", None)])
+
+    def test_compact_image_skips_codex_boilerplate_preserves_followup_users_and_recent_context(self):
+        """Regression for Codex image-turn amnesia:
+        1) Large Codex system/developer prefix (~65k chars) must NOT starve middle history to 4k;
+        2) # AGENTS.md / <environment_context> user boilerplate must NOT be mistaken for root goal;
+        3) Both root goal AND latest follow-up user directives (even before '继续') must survive."""
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        msgs = [
+            {"role": "system", "content": "CODEX_SYSTEM_" + ("S" * 65000)},
+            {"role": "user", "content": "# AGENTS.md instructions for D:\\Codex\\demo\n\n<INSTRUCTIONS>\nrules...\n</INSTRUCTIONS>"},
+            {"role": "user", "content": "<environment_context>\n<cwd>D:\\Codex\\demo</cwd>\n</environment_context>"},
+            {"role": "user", "content": "ROOT_TASK: 生成3段60秒动画"},
+        ]
+        for i in range(40):
+            cid = f"early_c_{i}"
+            msgs.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": cid, "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"node render.mjs"}'}}],
+            })
+            msgs.append({"role": "tool", "tool_call_id": cid, "content": f"EARLY_OUT_{i}_" + ("a" * 3000)})
+        msgs.append({"role": "user", "content": "STYLE_UPDATE: 不要抽象，需要写实或2d赛璐璐风格"})
+        msgs.append({"role": "user", "content": "继续"})
+        for i in range(25):
+            cid = f"late_c_{i}"
+            msgs.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": cid, "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"node check.mjs"}'}}],
+            })
+            msgs.append({"role": "tool", "tool_call_id": cid, "content": f"LATE_OUT_{i}_" + ("b" * 2500)})
+        msgs.extend([
+            {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_view_now", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"sheet.jpg"}'}}],
+            },
+            {
+                "role": "tool", "tool_call_id": "call_view_now",
+                "content": [{"type": "text", "text": "ACTIVE_SHEET"}, {"type": "image_url", "image_url": {"url": png}}],
+            },
+        ])
+        payload = {"model": "DeepSeek-V4.1-Flash", "messages": msgs}
+        out, compacted, orig_c, new_c = P._compact_solo_active_image_payload(payload)
+        self.assertTrue(compacted)
+        self.assertLess(new_c, orig_c)
+        solo_msgs = P._solo_messages(out)
+        ser = json.dumps(solo_msgs, ensure_ascii=False)
+        self.assertIn("ROOT_TASK: 生成3段60秒动画", ser)
+        self.assertIn("STYLE_UPDATE: 不要抽象，需要写实或2d赛璐璐风格", ser)
+        self.assertIn("LATE_OUT_24_", ser)
+        self.assertIn("ACTIVE_SHEET", ser)
+        self.assertEqual(ser.count(png), 1)
+        # Must preserve substantial recent working context (not crushed to 1-2 msgs by 65k prefix)
+        self.assertGreaterEqual(len(out["messages"]), 12)
+
+    def test_v5_epoch_compaction_preserves_followup_user_directives_before_anchor(self):
+        """When _format_history_epoch advances its anchor past intermediate follow-up user messages,
+        both the root goal AND latest follow-up user directives before anchor must stay pinned."""
+        turns = [
+            {"role": "user", "content": "<environment_context>\n<cwd>D:\\Codex\\demo</cwd>\n</environment_context>"},
+            {"role": "user", "content": "FIRST_TASK: 能写分镜吗"},
+        ]
+        for i in range(1, 7):
+            turns.append({"role": "assistant", "content": f"early step {i} " + ("x" * 4000)})
+            turns.append({"role": "tool", "tool_call_id": f"e{i}", "content": f"early out {i} " + ("y" * 4000)})
+        turns.append({"role": "user", "content": "FOLLOWUP_STYLE: 不要抽象，需要写实或2d赛璐璐风格"})
+        turns.append({"role": "user", "content": "继续"})
+        for i in range(1, 7):
+            turns.append({"role": "assistant", "content": f"late step {i} " + ("m" * 4000)})
+            turns.append({"role": "tool", "tool_call_id": f"l{i}", "content": f"late out {i} " + ("n" * 4000)})
+        out = V5._format_history_epoch(turns, cache_key="multi-user-pin", max_chars=24000, tool_cap=8000)
+        self.assertTrue(out.startswith("User: FIRST_TASK: 能写分镜吗"))
+        self.assertIn("FOLLOWUP_STYLE: 不要抽象，需要写实或2d赛璐璐风格", out)
+        self.assertIn("late out 6", out)
+
+    def test_solo_deltas_extracts_reasoning_tokens_on_v3_llm_utils_chat(self):
+        """_solo_deltas must extract reasoning_tokens from v3/llm_utils_chat usage frames."""
+        sse_flat = [
+            'data:{"reasoning_content":"checking image"}\n',
+            'data:{"response":"looks good","finish_reason":"stop"}\n',
+            'data:{"prompt_tokens":42000,"completion_tokens":500,"total_tokens":42500,"reasoning_tokens":380}\n',
+            'data:[DONE]\n',
+        ]
+        chunks = list(P._solo_deltas(FakeStream(sse_flat)))
+        usages = [u for _, _, u in chunks if u is not None]
+        self.assertEqual(len(usages), 1)
+        self.assertEqual(usages[0].get("completion_tokens_details"), {"reasoning_tokens": 380})
+
+        sse_nested = [
+            'data:{"reasoning_content":"thinking"}\n',
+            'data:{"response":"done","finish_reason":"stop"}\n',
+            'data:{"prompt_tokens":1000,"completion_tokens":120,"total_tokens":1120,"completion_tokens_details":{"reasoning_tokens":95}}\n',
+            'data:[DONE]\n',
+        ]
+        chunks2 = list(P._solo_deltas(FakeStream(sse_nested)))
+        usages2 = [u for _, _, u in chunks2 if u is not None]
+        self.assertEqual(len(usages2), 1)
+        self.assertEqual(usages2[0].get("completion_tokens_details"), {"reasoning_tokens": 95})
+
+    def test_v5_epoch_compaction_ignores_trivial_continue_nudges_and_keeps_prefix_stable(self):
+        """Trivial continuation nudges ('继续', 'continue', 'ok') must not evict substantive
+        follow-up user directives when _format_history_epoch pins prior user messages, and
+        within the same epoch the compacted prefix must remain byte-for-byte stable."""
+        turns = [
+            {"role": "user", "content": "# AGENTS.md instructions for D:\\Codex\\demo\n" + ("R" * 4000)},
+            {"role": "user", "content": "能写分镜吗"},
+            {"role": "user", "content": "好的，先扩写，然后生成3段60秒动画"},
+        ]
+        for i in range(6):
+            turns.append({"role": "assistant", "content": f"early {i} " + ("x" * 4000)})
+            turns.append({"role": "tool", "tool_call_id": f"e{i}", "content": f"eout {i} " + ("y" * 4000)})
+        turns.append({"role": "user", "content": "不要抽象，需要写实或2d赛璐璐风格"})
+        turns.append({"role": "user", "content": "继续"})
+        turns.append({"role": "user", "content": "继续"})
+        for i in range(6):
+            turns.append({"role": "assistant", "content": f"late {i} " + ("m" * 4000)})
+            turns.append({"role": "tool", "tool_call_id": f"l{i}", "content": f"lout {i} " + ("n" * 4000)})
+
+        out1 = V5._format_history_epoch(turns, cache_key="nudge-stable-test", max_chars=24000, tool_cap=8000)
+        self.assertTrue(out1.startswith("User: 能写分镜吗"))
+        self.assertIn("生成3段60秒动画", out1)
+        self.assertIn("不要抽象，需要写实或2d赛璐璐风格", out1)
+        # Appending another turn within the same epoch must keep out1 as an exact prefix
+        turns2 = list(turns) + [{"role": "assistant", "content": "appended next step"}]
+        out2 = V5._format_history_epoch(turns2, cache_key="nudge-stable-test", max_chars=24000, tool_cap=8000)
+        self.assertTrue(out2.startswith(out1))
+
+    def test_compact_image_ignores_trivial_continue_nudges_and_preserves_oversized_latest_tool_group(self):
+        """1) Repeated '继续' nudges must not evict substantive follow-up user directives;
+        2) An oversized parallel assistant(tool_calls)+tool* group right before view_image
+        must be tightly compacted rather than wiped out completely."""
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        msgs = [
+            {"role": "system", "content": "SYS_" + ("S" * 12000)},
+            {"role": "user", "content": "能写分镜吗"},
+            {"role": "user", "content": "TASK_DIRECTIVE: 生成3段60秒动画"},
+            {"role": "user", "content": "STYLE_DIRECTIVE: 不要抽象，需要2d赛璐璐风格"},
+            {"role": "user", "content": "继续"},
+            {"role": "user", "content": "继续"},
+        ]
+        # Oversized parallel tool-call group right before view_image (8 * 4000 chars)
+        tcs = [
+            {"id": f"par_{k}", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"probe"}'}}
+            for k in range(8)
+        ]
+        msgs.append({"role": "assistant", "content": None, "tool_calls": tcs})
+        for k in range(8):
+            msgs.append({"role": "tool", "tool_call_id": f"par_{k}", "content": f"PAR_OUT_{k}_" + ("z" * 4000)})
+        msgs.extend([
+            {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_view", "type": "function", "function": {"name": "view_image", "arguments": '{"path":"p1.jpg"}'}}],
+            },
+            {
+                "role": "tool", "tool_call_id": "call_view",
+                "content": [{"type": "text", "text": "ACTIVE_IMG"}, {"type": "image_url", "image_url": {"url": png}}],
+            },
+        ])
+        out, compacted, orig_c, new_c = P._compact_solo_active_image_payload(
+            {"model": "DeepSeek-V4.1-Flash", "messages": msgs}, max_chars=24000,
+        )
+        self.assertTrue(compacted)
+        self.assertLessEqual(new_c, 24500)
+        solo_msgs = P._solo_messages(out)
+        ser = json.dumps(solo_msgs, ensure_ascii=False)
+        self.assertIn("能写分镜吗", ser)
+        self.assertIn("TASK_DIRECTIVE: 生成3段60秒动画", ser)
+        self.assertIn("STYLE_DIRECTIVE: 不要抽象，需要2d赛璐璐风格", ser)
+        self.assertIn("PAR_OUT_0_", ser)
+        self.assertIn("PAR_OUT_7_", ser)
+        self.assertIn("ACTIVE_IMG", ser)
+
 
 if __name__ == "__main__":
     unittest.main()

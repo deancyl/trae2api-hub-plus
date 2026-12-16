@@ -88,7 +88,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.3"
+VERSION = "1.14.4"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -6781,6 +6781,326 @@ def _summarize_http_detail(detail):
     return text[:400]
 
 
+def _solo_image_history_max_chars():
+    raw = str(os.environ.get("TRAE_SOLO_IMAGE_HISTORY_MAX_CHARS") or "").strip()
+    if not raw:
+        return 120000
+    try:
+        return max(16000, min(int(raw), 240000))
+    except (TypeError, ValueError):
+        return 120000
+
+
+_SOLO_BOILERPLATE_USER_PREFIXES = (
+    "<environment_context",
+    "<permissions instructions",
+    "<collaboration_mode",
+    "<instructions>",
+    "<user_instructions>",
+    "<system-reminder>",
+    "# agents.md instructions for ",
+)
+
+_SOLO_TRIVIAL_FOLLOWUP_USER_TEXTS = frozenset((
+    "继续", "继续吧", "继续做", "继续执行", "接着", "接着做", "往下", "下一步",
+    "continue", "go on", "proceed", "next", "keep going", "carry on",
+    "ok", "okay", "yes", "yep", "sure", "好的", "好", "嗯", "行", "可以", "收到", "没问题",
+))
+
+
+def _is_solo_trivial_followup_user_msg(msg):
+    norm = _solo_msg_plain_text(msg).strip().strip("。！？!?.…~，,;:；： ").lower()
+    return (not norm) or (norm in _SOLO_TRIVIAL_FOLLOWUP_USER_TEXTS)
+
+
+def _solo_msg_plain_text(msg):
+    """Extract concatenated text from a chat message for boilerplate/goal detection."""
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _is_solo_boilerplate_user_msg(msg):
+    low = _solo_msg_plain_text(msg).lstrip().lower()
+    if not low:
+        return True
+    return any(low.startswith(p) for p in _SOLO_BOILERPLATE_USER_PREFIXES)
+
+
+def _solo_msg_text_chars(msg):
+    """Estimate non-image text character length of a chat message."""
+    if not isinstance(msg, dict):
+        return 0
+    total = 0
+    content = msg.get("content")
+    if isinstance(content, str):
+        total += len(content)
+    elif isinstance(content, list):
+        for part in content:
+            if isinstance(part, str):
+                total += len(part)
+            elif isinstance(part, dict):
+                t = part.get("text")
+                if isinstance(t, str):
+                    total += len(t)
+    for tc in (msg.get("tool_calls") or []):
+        if isinstance(tc, dict):
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            total += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+    return total
+
+
+def _truncate_text_middle(text, limit, head_ratio=0.65):
+    if not isinstance(text, str) or len(text) <= limit:
+        return text
+    marker = "\n...[compacted for image turn]...\n"
+    keep = max(64, limit - len(marker))
+    head = int(keep * head_ratio)
+    tail = max(32, keep - head)
+    return text[:head] + marker + text[-tail:]
+
+
+def _compact_history_msg_for_image_turn(msg, cap=None):
+    """Return a compacted copy of a historical (non-active) message, stripping old images."""
+    role = str(msg.get("role") or "").strip().lower()
+    if cap is None:
+        cap = 2000 if role == "tool" else 4000
+    else:
+        cap = max(128, int(cap))
+    out = dict(msg)
+    content = msg.get("content")
+    if isinstance(content, str):
+        out["content"] = _truncate_text_middle(content, cap)
+    elif isinstance(content, list):
+        parts = []
+        remaining = cap
+        omitted_extra_text = False
+        for part in content:
+            if isinstance(part, dict) and (
+                str(part.get("type") or "").strip().lower() in ("image_url", "input_image", "image")
+                or "image_url" in part
+            ):
+                parts.append({"type": "text", "text": "[earlier image omitted]"})
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                txt = part["text"]
+                if remaining <= 0:
+                    if not omitted_extra_text:
+                        parts.append({"type": "text", "text": "...[compacted for image turn]..."})
+                        omitted_extra_text = True
+                    continue
+                p2 = dict(part)
+                if len(txt) > remaining:
+                    p2["text"] = _truncate_text_middle(txt, remaining)
+                    remaining = 0
+                else:
+                    remaining -= len(txt)
+                parts.append(p2)
+            elif isinstance(part, str):
+                if remaining <= 0:
+                    if not omitted_extra_text:
+                        parts.append("...[compacted for image turn]...")
+                        omitted_extra_text = True
+                    continue
+                if len(part) > remaining:
+                    parts.append(_truncate_text_middle(part, remaining))
+                    remaining = 0
+                else:
+                    remaining -= len(part)
+                    parts.append(part)
+            else:
+                parts.append(part)
+        out["content"] = parts
+    return out
+
+
+def _compact_solo_active_image_payload(payload, max_chars=None):
+    """Compact long conversation history before routing an active-image turn to v3/llm_utils_chat.
+
+    Preserves:
+    - All leading system/developer messages
+    - The entire active turn at the tail (including preceding assistant.tool_calls for view_image)
+    - Root user task goal + newest atomic assistant(tool_calls)+tool* groups within max_chars
+    Returns (compacted_payload, was_compacted, orig_chars, new_chars).
+    """
+    if not isinstance(payload, dict):
+        return payload, False, 0, 0
+    raw_msgs = payload.get("messages")
+    if not isinstance(raw_msgs, list) or len(raw_msgs) <= 4:
+        return payload, False, 0, 0
+    budget = _solo_image_history_max_chars() if max_chars is None else max(4000, int(max_chars))
+    orig_chars = sum(_solo_msg_text_chars(m) for m in raw_msgs if isinstance(m, dict))
+    if orig_chars <= budget:
+        return payload, False, orig_chars, orig_chars
+
+    msgs = [m for m in raw_msgs if isinstance(m, dict)]
+    n = len(msgs)
+
+    # 1. Leading system/developer prefix
+    sys_end = 0
+    while sys_end < n and str(msgs[sys_end].get("role") or "").strip().lower() in ("system", "developer"):
+        sys_end += 1
+
+    # 2. Active turn tail (never drop or truncate)
+    tail_idx = n - 1
+    while tail_idx >= sys_end and str(msgs[tail_idx].get("role") or "").strip().lower() in ("system", "developer"):
+        tail_idx -= 1
+    if tail_idx < sys_end:
+        return payload, False, orig_chars, orig_chars
+
+    active_start = tail_idx
+    last_role = str(msgs[tail_idx].get("role") or "").strip().lower()
+    if last_role == "tool":
+        while active_start > sys_end:
+            r_prev = str(msgs[active_start - 1].get("role") or "").strip().lower()
+            if r_prev in ("tool", "system", "developer"):
+                active_start -= 1
+            else:
+                break
+        if active_start > sys_end and str(msgs[active_start - 1].get("role") or "").strip().lower() == "assistant":
+            active_start -= 1
+
+    prefix = msgs[:sys_end]
+    middle = msgs[sys_end:active_start]
+    active_tail = msgs[active_start:]
+    if not middle:
+        return payload, False, orig_chars, orig_chars
+
+    # 3. Group middle into atomic units so assistant.tool_calls + tool* never split
+    units = []
+    i = 0
+    m_len = len(middle)
+    while i < m_len:
+        m = middle[i]
+        r = str(m.get("role") or "").strip().lower()
+        if r == "assistant" and m.get("tool_calls"):
+            grp = [_compact_history_msg_for_image_turn(m)]
+            i += 1
+            while i < m_len:
+                r2 = str(middle[i].get("role") or "").strip().lower()
+                if r2 in ("tool", "system", "developer"):
+                    grp.append(_compact_history_msg_for_image_turn(middle[i]))
+                    i += 1
+                else:
+                    break
+            units.append(grp)
+        elif r == "tool":
+            # Drop orphaned tool message without preceding assistant.tool_calls
+            i += 1
+        else:
+            units.append([_compact_history_msg_for_image_turn(m)])
+            i += 1
+
+    fixed_chars = sum(_solo_msg_text_chars(m) for m in prefix) + sum(_solo_msg_text_chars(m) for m in active_tail)
+    min_history_floor = 4000 if budget < 48000 else min(32000, max(4000, budget // 3))
+    rem_budget = max(min_history_floor, budget - fixed_chars)
+
+    # Identify real (non-boilerplate) user messages so Codex AGENTS.md / <environment_context>
+    # wrappers are never mistaken for the user's task, and recent follow-up directives survive.
+    real_user_indices = []
+    first_any_user_idx = None
+    for idx_u, grp in enumerate(units):
+        if str(grp[0].get("role") or "").strip().lower() == "user":
+            if first_any_user_idx is None:
+                first_any_user_idx = idx_u
+            if not _is_solo_boilerplate_user_msg(grp[0]):
+                real_user_indices.append(idx_u)
+
+    root_idx = real_user_indices[0] if real_user_indices else first_any_user_idx
+    followup_candidates = real_user_indices[1:] if len(real_user_indices) > 1 else []
+    substantive_followups = [
+        idx_u for idx_u in followup_candidates
+        if not _is_solo_trivial_followup_user_msg(units[idx_u][0])
+    ]
+    followup_user_indices = substantive_followups[-3:] if substantive_followups else followup_candidates[-2:]
+
+    pinned_map = {}
+    used = 0
+    if root_idx is not None:
+        root_grp = units[root_idx]
+        root_cap = min(2000, max(512, rem_budget // 2))
+        root_cost = sum(_solo_msg_text_chars(m) for m in root_grp)
+        if root_cost <= root_cap or len(units) == 1:
+            pinned_map[root_idx] = root_grp
+            used += root_cost
+        else:
+            # Always keep a compacted root user message so strict providers never see system -> assistant
+            compacted_root = [_compact_history_msg_for_image_turn(root_grp[0], cap=root_cap)]
+            pinned_map[root_idx] = compacted_root
+            used += sum(_solo_msg_text_chars(m) for m in compacted_root)
+
+    for f_idx in followup_user_indices:
+        f_grp = units[f_idx]
+        f_cap = min(1500, max(512, rem_budget // 6))
+        f_cost = sum(_solo_msg_text_chars(m) for m in f_grp)
+        if f_cost <= f_cap and used + f_cost <= rem_budget:
+            pinned_map[f_idx] = f_grp
+            used += f_cost
+        else:
+            compacted_f = [_compact_history_msg_for_image_turn(f_grp[0], cap=f_cap)]
+            cf_cost = sum(_solo_msg_text_chars(m) for m in compacted_f)
+            if used + cf_cost <= rem_budget:
+                pinned_map[f_idx] = compacted_f
+                used += cf_cost
+
+    # Fill from newest middle units backwards while preserving exact chronological order
+    kept_indices = set(pinned_map.keys())
+    dropped_any = False
+    added_recent = False
+    for idx_u in range(len(units) - 1, -1, -1):
+        if idx_u in kept_indices:
+            continue
+        grp = units[idx_u]
+        cost = sum(_solo_msg_text_chars(m) for m in grp)
+        if used + cost <= rem_budget:
+            kept_indices.add(idx_u)
+            used += cost
+            added_recent = True
+        else:
+            if not added_recent and len(grp) > 1 and rem_budget - used >= 1024:
+                # Re-compact an oversized newest parallel tool-call group with a tighter per-msg cap
+                # so the model does not lose 100% of immediate pre-image context.
+                avail = rem_budget - used
+                per_msg_cap = max(256, avail // max(len(grp), 1) - 64)
+                tight_grp = [_compact_history_msg_for_image_turn(m, cap=per_msg_cap) for m in grp]
+                tight_cost = sum(_solo_msg_text_chars(m) for m in tight_grp)
+                if used + tight_cost <= rem_budget:
+                    pinned_map[idx_u] = tight_grp
+                    kept_indices.add(idx_u)
+                    used += tight_cost
+                    added_recent = True
+            dropped_any = True
+            break
+    if len(kept_indices) < len(units):
+        dropped_any = True
+
+    new_msgs = list(prefix)
+    if dropped_any:
+        # Keep compaction notice contiguous with leading system prefix (avoid mid-thread system role)
+        new_msgs.append({
+            "role": "system",
+            "content": "[Earlier conversation history compacted for image-inspection turn; root goal, recent user directives, recent context, and active image preserved.]",
+        })
+    for idx_u in sorted(kept_indices):
+        new_msgs.extend(pinned_map.get(idx_u, units[idx_u]))
+    new_msgs.extend(active_tail)
+
+    new_chars = sum(_solo_msg_text_chars(m) for m in new_msgs)
+    out_payload = dict(payload)
+    out_payload["messages"] = new_msgs
+    return out_payload, True, orig_chars, new_chars
+
+
 def _open_solo_chat_fallback(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
     """Open legacy v3/llm_utils_chat fallback stream."""
     body_bytes = prebuilt_body_bytes
@@ -6831,6 +7151,9 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 content_override=outbound_body,
             )
 
+        _cn_meta = catalog_meta_for(model_key or display_name, "cn") or {}
+        _cn_use_max = bool(_cn_meta.get("max_mode"))
+
         # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown)
         if not trae_v5_client.is_v5_cooled_down():
             try:
@@ -6843,6 +7166,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     timeout=timeout,
                     client_meta=client_meta,
                     remote_agent_models=SOLO_AGENT_ONLY,
+                    use_max_mode=_cn_use_max,
                     before_send=_check_outbound_context,
                 )
             except urllib.error.HTTPError as exc:
@@ -6889,8 +7213,6 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
 
         # 2. Secondary (official Trae CN Desktop 3.4.36 agent endpoint): /api/agent/v3/create_agent_task
         #    Preserves real task/project titles & exact model names in billing details + MCP tools.
-        _v3_meta = catalog_meta_for(model_key or display_name, "cn") or {}
-        _v3_use_max = bool(_v3_meta.get("max_mode"))
         try:
             return trae_v5_client.open_v3_agent_chat(
                 account,
@@ -6901,7 +7223,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 timeout=timeout,
                 client_meta=client_meta,
                 remote_agent_models=SOLO_AGENT_ONLY,
-                use_max_mode=_v3_use_max,
+                use_max_mode=_cn_use_max,
                 before_send=_check_outbound_context,
             )
         except urllib.error.HTTPError as exc:
@@ -6948,8 +7270,18 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         # Falling back to uncompressed v3/llm_utils_chat: enforce budget on the raw full payload now.
         _enforce_solo_context(payload, display_name, model_key, realm="cn")
     elif has_active_img:
-        log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
-            % (model_key,), level="INFO", tag="chat")
+        if trae_v5_client is not None:
+            trae_v5_client.invalidate_v5_session(account, model_key, session_key=session_key, payload=payload)
+        compact_payload, compacted, orig_chars, new_chars = _compact_solo_active_image_payload(payload)
+        if compacted:
+            log("solo: active turn carries inline image on '%s' -> compacted history (%d->%d msgs, %d->%d chars) for v3/llm_utils_chat"
+                % (model_key, len(payload.get("messages") or []), len(compact_payload.get("messages") or []), orig_chars, new_chars),
+                level="INFO", tag="chat")
+            payload = compact_payload
+            prebuilt_body_bytes = None
+        else:
+            log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
+                % (model_key,), level="INFO", tag="chat")
 
     try:
         return _open_solo_chat_fallback(
@@ -7006,6 +7338,28 @@ def _solo_cached_tokens(event):
     return None
 
 
+def _solo_reasoning_tokens(event):
+    """Return the reported reasoning-token count from a v3/llm_utils_chat SSE event, or None."""
+    best = None
+    for source, keys in (
+        (event, ("reasoning_tokens", "reasoning_tokens_total")),
+        (event.get("completion_tokens_details"), ("reasoning_tokens",)),
+    ):
+        if not isinstance(source, dict):
+            continue
+        for key in keys:
+            raw = source.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+                continue
+            try:
+                count = int(raw)
+            except ValueError:
+                continue
+            if count >= 0 and (best is None or count > best):
+                best = count
+    return best
+
+
 def _solo_deltas(resp):
     """Yield (chat delta, finish reason, usage). Release calls only after validation."""
     if getattr(resp, "is_v5", False):
@@ -7035,6 +7389,7 @@ def _solo_deltas(resp):
     finish_reason = None
     usage = None
     cached_tokens = None
+    reasoning_tokens = None
     cur_event = ""
     last_queue_pos = None
     last_queue_ts = 0.0
@@ -7118,6 +7473,9 @@ def _solo_deltas(resp):
         reported_cache = _solo_cached_tokens(event)
         if reported_cache is not None:
             cached_tokens = reported_cache
+        reported_reasoning = _solo_reasoning_tokens(event)
+        if reported_reasoning is not None:
+            reasoning_tokens = reported_reasoning
         if "prompt_tokens" in event:
             try:
                 usage = {key: int(event.get(key) or 0) for key in
@@ -7158,6 +7516,8 @@ def _solo_deltas(resp):
     if usage is not None:
         if cached_tokens is not None:
             usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        if reasoning_tokens is not None:
+            usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
         yield None, None, usage
 
 

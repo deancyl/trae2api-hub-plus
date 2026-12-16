@@ -1,3 +1,25 @@
+## [1.14.4] - 2026-12-16
+
+### 优化与修复：看图轮次历史智能压缩防 5.6x Token 尖峰、`v5/generate` 补齐思考强度/Max 1M 与 `reasoning_tokens`、长会话实质指令锚定防被“继续”挤出
+
+**本轮深度体检（`01a27a19` 全量 8 份 rollout + `usage.jsonl`）发现并彻底修复的 5 项问题**：
+
+1. **`view_image` 看图轮次 5.6 倍 `prompt_tokens` 尖峰（`57K → 323K`）与上下文断连**（`trae_proxy.py` / `trae_v5_client.py`）：
+   - 新增 `_compact_solo_active_image_payload()`：活跃图片轮次走 `v3/llm_utils_chat` 时按预算自动压缩中间历史，严格保留前置连续 `system`、截断保底保留首条根 `user` 任务、按消息级预算限额截断多段列表文本，完整保留当前轮图片与并行工具组；
+   - 新增 `invalidate_v5_session(..., payload=payload)`：看图轮次绕过 `v5` 时同步清理陈旧 `v5` 会话（含无 `session_key` 的 `ephem::` 临时会话），避免切回 `v5` 时命中过期 `context_id`。
+2. **`v5/generate` 补齐 `reasoning_effort` 与 Max 1M 上下文模式（`mode_type: 2`）**（`trae_v5_client.py`）：
+   - `build_v5_request()` 对齐 `build_v3_agent_request()`，透传 `reasoning_effort` / `reasoning_effort_level` 与 `mode_type: 2`；
+   - `open_v5_chat()` 抽取公共 400 降级重试 `_retry_fresh_on_400()`，让首轮 `fresh` 与 `403 (5100013)` / `404` / `5xx` 续聊恢复后的 `force_fresh` 共享 `mode_type=2 -> standard -> alt_agent` 自动降级（遇内容安全拦截立即透传不误重试）。
+3. **补齐 `reasoning_tokens` 与全键名缓存字段提取**（`trae_v5_client.py`）：
+   - 统一提取 `completion_tokens_details.reasoning_tokens` 及全部已知缓存读取字段名；经真实 Trae CN `v5/generate` 连续 4 轮实测验证，`context_id`、`mode_type: 2`、`history_id_list`、`reasoning_tokens` 均正常工作（同时确认当前上游 `v5/generate` 字面返回 `cache_read_input_tokens: 0`，本地已做好全键名兼容）。
+4. **防短催促词（`"继续"` / `"continue"` / `"ok"` 等）挤出真实任务与风格约束**（`trae_v5_client.py` / `trae_proxy.py`）：
+   - `_format_history_epoch()` 与 `_compact_solo_active_image_payload()` 在顶部锚定历史跟进用户指令时跳过无实质语义的短催促词，优先保留最新最多 3 条实质性用户指令，同时保持同 epoch 内 KV-Cache 前缀 100% 字节级稳定。
+5. **超大并行工具组紧邻活跃图片轮次时不再清空全部近期上下文**（`trae_proxy.py`）：
+   - 当紧邻 `view_image` 的最新并行工具组（`len(grp) > 1`）单组超过剩余预算时，按剩余空间原子重算 `per_msg_cap` 紧缩保留，兼顾原子配对、预算硬上限与近期上下文存活。
+
+**验证**：
+- 真实 Trae CN `v5/generate` 连续 4 轮实测通过；离线全量回归 **518/518 PASS** + `scripts/check_clean_checkout.py` 通过。
+
 ## [1.14.3] - 2026-12-16
 
 ### 修复：根治 `v5/generate` 长历史失忆、SOLO 上下文预算死锁与全链路内容安全审核拦截（0 重试 / 0 冷却 / 400 秒返）
