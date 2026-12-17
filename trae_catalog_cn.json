@@ -1,23 +1,23 @@
 {
  "schema": 1,
  "realm": "cn",
- "generated_at": 1797255166,
+ "generated_at": 1797484358,
  "source": {
   "kind": "client-state-vscdb",
   "client": "Trae CN（国内版）",
   "db": "%APPDATA%/Trae CN/User/globalStorage/state.vscdb",
-  "db_mtime": "2026-12-14T21:26:39",
+  "db_mtime": "2026-12-17T13:12:28",
   "key": "<key:45>",
   "groups": {
    "solo_agent": 24,
-   "agent": 7,
+   "agent": 6,
    "solo_coder": 12,
-   "solo_agent_lite": 22,
+   "solo_agent_lite": 20,
    "solo_agent_remote": 24,
-   "solo_work_lite": 21,
-   "solo_work_remote": 21,
-   "solo_design_lite": 2,
-   "solo_design_remote": 2
+   "solo_work_lite": 19,
+   "solo_work_remote": 19,
+   "solo_design_lite": 1,
+   "solo_design_remote": 1
   }
  },
  "chat_groups": [],
@@ -163,17 +163,124 @@
    "realm": "cn"
   },
   {
+   "name": "Kuka-T",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
+   "display_name": "Coze-2.2-Turbo",
+   "prompt_max_tokens": 872000,
+   "context_window_size": {
+    "max": [
+     1000000
+    ],
+    "default": 1000000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao-tob-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.04
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1000000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": false
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "Kuka-T",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "Kuka-T",
+   "key": "Kuka-T",
+   "groups": [
+    "solo_agent",
+    "solo_agent_remote"
+   ],
+   "context_window": 1000000,
+   "context_window_max": 1000000,
+   "thinking": {
+    "supported": false,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.04,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Coze-2.2-Turbo",
+    "coze-2-2-turbo",
+    "coze22turbo",
+    "Kuka-T",
+    "kuka-t",
+    "kukat"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
    "name": "DeepSeek-V4-Pro-Official",
    "multimodal": false,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "DeepSeek-V4-Pro",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -273,7 +380,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -299,8 +406,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -330,12 +437,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "DeepSeek-V4.1-Flash",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -454,7 +561,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -480,8 +587,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -504,17 +611,193 @@
    "realm": "cn"
   },
   {
+   "name": "deepseek-v4.1-flash-1214",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "DeepSeek-V4.1-Flash-1214",
+   "prompt_max_tokens": 872000,
+   "context_window_size": {
+    "max": [
+     1000000
+    ],
+    "default": 1000000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/deepseek.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "activity_discount": {
+     "enable": true,
+     "subKey": "off_peak_member_discount_18_9",
+     "data": {
+      "current": {
+       "discount_type": "off_peak",
+       "before_consumption_rate": 0.12,
+       "consumption_rate": 0.06,
+       "discount": 50
+      },
+      "off_peak": {
+       "before_consumption_rate": 0.12,
+       "after_consumption_rate": 0.06,
+       "discount": 50,
+       "time_windows": [
+        {
+         "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+         ],
+         "start_minute": 0,
+         "end_minute": 540
+        },
+        {
+         "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+         ],
+         "start_minute": 720,
+         "end_minute": 840
+        },
+        {
+         "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+         ],
+         "start_minute": 1080,
+         "end_minute": 1440
+        },
+        {
+         "weekdays": [
+          6,
+          7
+         ],
+         "start_minute": 0,
+         "end_minute": 1440
+        }
+       ],
+       "time_zone": "Asia/Shanghai"
+      }
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.06
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1000000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "deepseek-v4.1-flash-1214",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "deepseek-v4.1-flash-1214",
+   "key": "deepseek-v4.1-flash-1214",
+   "groups": [
+    "solo_agent",
+    "solo_agent_remote"
+   ],
+   "context_window": 1000000,
+   "context_window_max": 1000000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 0.06,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "DeepSeek-V4.1-Flash-1214",
+    "deepseek-v4-1-flash-1214",
+    "deepseekv41flash1214",
+    "deepseek-v4.1-flash-1214"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
    "name": "glm-5.3",
    "multimodal": false,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "GLM-5.3",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -569,7 +852,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -595,8 +878,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -624,12 +907,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "GLM-5.3-Flash",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -687,7 +970,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -713,8 +996,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -742,12 +1025,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "GLM-5.3-FlashX",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -805,7 +1088,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -831,8 +1114,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -860,14 +1143,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "GLM-5.4",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -923,7 +1206,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -949,8 +1232,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -978,12 +1261,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Kimi-K3",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1044,7 +1327,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1070,8 +1353,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1098,12 +1381,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Kimi-K3.1-Pro",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1164,7 +1447,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1190,8 +1473,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1219,14 +1502,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Kimi-K3.1-Pro-Highspeed",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "chat_model",
    "is_preset": true,
@@ -1285,7 +1568,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1311,8 +1594,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1335,123 +1618,17 @@
    "realm": "cn"
   },
   {
-   "name": "Kuka-T",
-   "multimodal": true,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
-   "display_name": "Kuka-T",
-   "prompt_max_tokens": 936000,
-   "context_window_size": {
-    "max": [
-     1064000
-    ],
-    "default": 1064000
-   },
-   "is_new": false,
-   "is_beta": false,
-   "model_type": "reasoning_model",
-   "is_preset": true,
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "max_turns": {
-    "default": 100000,
-    "max": 100000
-   },
-   "tags": [],
-   "saas_usage": {
-    "max": 1,
-    "default": 1
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "activity_free": {
-     "enable": true,
-     "data": {
-      "activity_id": "Kuka-T_2026_12"
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0
-     }
-    },
-    "multimodal": {
-     "enable": true
-    },
-    "reasoning": {
-     "enable": true
-    }
-   },
-   "max_tokens": 128000,
-   "max_turn": 100000,
-   "context_window_tokens": {
-    "dev": 350000,
-    "max": 1064000
-   },
-   "reasoning_effort_config": {
-    "support_thinking": false
-   },
-   "enable_browser_tools": false,
-   "enable_browser_use_agent": true,
-   "enable_browser_ptc_tools": true,
-   "config_name": "Kuka-T",
-   "provider": "",
-   "use_remote_service": true,
-   "upstream_key": "Kuka-T",
-   "key": "Kuka-T",
-   "groups": [
-    "solo_agent",
-    "solo_agent_remote"
-   ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
-   "thinking": {
-    "supported": false,
-    "options": [],
-    "default_level": null
-   },
-   "consumption_rate": 0,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "Kuka-T",
-    "kuka-t",
-    "kukat"
-   ],
-   "chat": true,
-   "realm": "cn"
-  },
-  {
    "name": "mimo-v2.6-flash",
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiMo-V2.6-Flash",
-   "prompt_max_tokens": 917504,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1045504
+     1000000
     ],
-    "default": 1045504
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1512,7 +1689,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1045504
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": false
@@ -1532,8 +1709,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1045504,
-   "context_window_max": 1045504,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": false,
     "options": [],
@@ -1557,12 +1734,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiMo-V2.6-Pro",
-   "prompt_max_tokens": 917504,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1045504
+     1000000
     ],
-    "default": 1045504
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1623,7 +1800,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1045504
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": false
@@ -1643,8 +1820,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1045504,
-   "context_window_max": 1045504,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": false,
     "options": [],
@@ -1668,12 +1845,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiniMax-M3",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1731,7 +1908,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": false
@@ -1752,8 +1929,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": false,
     "options": [],
@@ -1776,12 +1953,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiniMax-M3.1-Flash",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -1839,7 +2016,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1866,8 +2043,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -1895,14 +2072,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiniMax-M4",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -1944,20 +2121,11 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0
+      "rate": 0.37
      }
     },
     "multimodal": {
      "enable": true
-    },
-    "new_user_promo": {
-     "enable": true,
-     "data": {
-      "activity_id": "minimax_new_user_20261203",
-      "start_time_ms": 1796745600000,
-      "end_time_ms": 1797350400000,
-      "original_rate": 0.37
-     }
     },
     "reasoning": {
      "enable": true
@@ -1967,7 +2135,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -1993,8 +2161,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2004,7 +2172,7 @@
     ],
     "default_level": "extra_high"
    },
-   "consumption_rate": 0,
+   "consumption_rate": 0.37,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -2021,14 +2189,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "MiniMax-M4-Highspeed",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -2084,7 +2252,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2110,8 +2278,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2138,12 +2306,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Qwen3.8-Flash",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -2201,7 +2369,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2224,8 +2392,8 @@
     "solo_agent",
     "solo_agent_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2253,12 +2421,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Qwen3.8-Max",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
    "is_new": false,
    "is_beta": false,
@@ -2316,7 +2484,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2342,8 +2510,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2371,14 +2539,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Qwen4-Max",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -2434,7 +2602,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2460,8 +2628,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -2478,139 +2646,6 @@
     "Qwen4-Max",
     "qwen4-max",
     "qwen4max"
-   ],
-   "chat": true,
-   "realm": "cn"
-  },
-  {
-   "name": "Doubao-Seed-2.1-Pro",
-   "multimodal": true,
-   "is_default": false,
-   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
-   "display_name": "Seed-2.1-Pro-0915",
-   "prompt_max_tokens": 936000,
-   "context_window_size": {
-    "max": [
-     1064000
-    ],
-    "default": 1064000
-   },
-   "is_new": false,
-   "is_beta": false,
-   "model_type": "reasoning_model",
-   "is_preset": true,
-   "icon": {
-    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
-    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
-   },
-   "status": true,
-   "fee_model_level": 2,
-   "max_mode": true,
-   "config_source": 1,
-   "selectable": true,
-   "commercial_info": {
-    "manual_usage": 0,
-    "info": ""
-   },
-   "max_turns": {
-    "default": 100000,
-    "max": 100000
-   },
-   "tags": [],
-   "saas_usage": {
-    "max": 1,
-    "default": 1
-   },
-   "features": {
-    "access": {
-     "data": {
-      "identity_list": [
-       0,
-       5,
-       1,
-       2,
-       3,
-       100
-      ]
-     }
-    },
-    "activity_discount": {
-     "enable": true,
-     "subKey": "limited_discount",
-     "data": {
-      "current": {
-       "discount_type": "none",
-       "before_consumption_rate": 0.8,
-       "consumption_rate": 0.8,
-       "discount": 100
-      }
-     }
-    },
-    "consumption_rate": {
-     "enable": true,
-     "data": {
-      "rate": 0.8
-     }
-    },
-    "multimodal": {
-     "enable": true
-    },
-    "reasoning": {
-     "enable": true
-    }
-   },
-   "max_tokens": 128000,
-   "max_turn": 100000,
-   "context_window_tokens": {
-    "dev": 256000,
-    "max": 1064000
-   },
-   "reasoning_effort_config": {
-    "support_thinking": true,
-    "options": [
-     "light",
-     "high"
-    ],
-    "default_level": "high"
-   },
-   "enable_browser_tools": false,
-   "enable_browser_use_agent": true,
-   "enable_browser_ptc_tools": true,
-   "config_name": "Doubao-Seed-2.1-Pro",
-   "provider": "",
-   "use_remote_service": true,
-   "upstream_key": "Doubao-Seed-2.1-Pro",
-   "key": "Doubao-Seed-2.1-Pro",
-   "groups": [
-    "solo_agent",
-    "agent",
-    "solo_agent_lite",
-    "solo_agent_remote",
-    "solo_work_lite",
-    "solo_work_remote",
-    "solo_design_lite",
-    "solo_design_remote"
-   ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
-   "thinking": {
-    "supported": true,
-    "options": [
-     "light",
-     "high"
-    ],
-    "default_level": "high"
-   },
-   "consumption_rate": 0.8,
-   "price": null,
-   "enabled": true,
-   "aliases": [
-    "Seed-2.1-Pro-0915",
-    "seed-2-1-pro-0915",
-    "seed21pro0915",
-    "Doubao-Seed-2.1-Pro",
-    "doubao-seed-2-1-pro",
-    "doubaoseed21pro"
    ],
    "chat": true,
    "realm": "cn"
@@ -2759,19 +2794,19 @@
    "realm": "cn"
   },
   {
-   "name": "Doubao-Seed-Evolving",
+   "name": "doubao-seed-2.2-turbo",
    "multimodal": true,
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
-   "display_name": "Seed-Evolving",
-   "prompt_max_tokens": 936000,
+   "display_name": "Seed-2.2-Turbo",
+   "prompt_max_tokens": 224000,
    "context_window_size": {
     "max": [
-     1064000
+     256000
     ],
-    "default": 1064000
+    "default": 256000
    },
-   "is_new": false,
+   "is_new": true,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -2781,7 +2816,7 @@
    },
    "status": true,
    "fee_model_level": 2,
-   "max_mode": true,
+   "max_mode": false,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
@@ -2812,20 +2847,30 @@
     },
     "activity_discount": {
      "enable": true,
-     "subKey": "limited_discount",
+     "subKey": "subsidy_member_discount_v2",
      "data": {
       "current": {
-       "discount_type": "none",
-       "before_consumption_rate": 0.8,
-       "consumption_rate": 0.8,
-       "discount": 100
+       "discount_type": "member",
+       "before_consumption_rate": 0.22,
+       "consumption_rate": 0.05,
+       "discount": 25
+      },
+      "member": {
+       "before_consumption_rate": 0.22,
+       "after_consumption_rate": 0.05,
+       "discount": 25
+      },
+      "subsidy": {
+       "before_consumption_rate": 0.22,
+       "after_consumption_rate": 0.11,
+       "discount": 50
       }
      }
     },
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.8
+      "rate": 0.05
      }
     },
     "multimodal": {
@@ -2835,48 +2880,52 @@
      "enable": true
     }
    },
-   "max_tokens": 128000,
+   "max_tokens": 32000,
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 256000,
-    "max": 1064000
+    "max": 256000
    },
    "reasoning_effort_config": {
-    "support_thinking": false
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high"
+    ],
+    "default_level": "high"
    },
    "enable_browser_tools": false,
    "enable_browser_use_agent": true,
    "enable_browser_ptc_tools": true,
-   "config_name": "Doubao-Seed-Evolving",
+   "config_name": "doubao-seed-2.2-turbo",
    "provider": "",
    "use_remote_service": true,
-   "upstream_key": "Doubao-Seed-Evolving",
-   "key": "Doubao-Seed-Evolving",
+   "upstream_key": "doubao-seed-2.2-turbo",
+   "key": "doubao-seed-2.2-turbo",
    "groups": [
     "solo_agent",
-    "agent",
-    "solo_agent_lite",
-    "solo_agent_remote",
-    "solo_work_lite",
-    "solo_work_remote"
+    "solo_agent_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 256000,
+   "context_window_max": 256000,
    "thinking": {
-    "supported": false,
-    "options": [],
-    "default_level": null
+    "supported": true,
+    "options": [
+     "light",
+     "high"
+    ],
+    "default_level": "high"
    },
-   "consumption_rate": 0.8,
+   "consumption_rate": 0.05,
    "price": null,
    "enabled": true,
    "aliases": [
-    "Seed-Evolving",
-    "seed-evolving",
-    "seedevolving",
-    "Doubao-Seed-Evolving",
-    "doubao-seed-evolving",
-    "doubaoseedevolving"
+    "Seed-2.2-Turbo",
+    "seed-2-2-turbo",
+    "seed22turbo",
+    "doubao-seed-2.2-turbo",
+    "doubao-seed-2-2-turbo",
+    "doubaoseed22turbo"
    ],
    "chat": true,
    "realm": "cn"
@@ -2887,14 +2936,14 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
    "display_name": "Step-5",
-   "prompt_max_tokens": 936000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     1064000
+     1000000
     ],
-    "default": 1064000
+    "default": 1000000
    },
-   "is_new": true,
+   "is_new": false,
    "is_beta": false,
    "model_type": "reasoning_model",
    "is_preset": true,
@@ -2950,7 +2999,7 @@
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 350000,
-    "max": 1064000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2975,8 +3024,8 @@
     "solo_work_lite",
     "solo_work_remote"
    ],
-   "context_window": 1064000,
-   "context_window_max": 1064000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
@@ -4189,6 +4238,103 @@
     "qwen37plus",
     "qwen-3.7-plus",
     "qwen-3-7-plus"
+   ],
+   "chat": false,
+   "realm": "cn"
+  },
+  {
+   "name": "Doubao-Seed-2.1-Pro",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"parallel_tool_calling\":false,\"use_v2_process\":true}",
+   "display_name": "Seed-2.1-Pro",
+   "prompt_max_tokens": 45000,
+   "context_window_size": {
+    "max": [
+     61000
+    ],
+    "default": 61000
+   },
+   "is_new": false,
+   "is_beta": false,
+   "model_type": "reasoning_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/doubao.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 50,
+    "max": 50
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     },
+     "enable": true,
+     "subKey": "download_work"
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.8
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    }
+   },
+   "max_tokens": 16000,
+   "max_turn": 50,
+   "config_name": "Doubao-Seed-2.1-Pro",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "Doubao-Seed-2.1-Pro",
+   "key": "Doubao-Seed-2.1-Pro",
+   "groups": [
+    "agent"
+   ],
+   "context_window": 61000,
+   "context_window_max": 61000,
+   "thinking": {
+    "supported": true,
+    "options": [],
+    "default_level": null
+   },
+   "consumption_rate": 0.8,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Seed-2.1-Pro",
+    "seed-2-1-pro",
+    "seed21pro",
+    "Doubao-Seed-2.1-Pro",
+    "doubao-seed-2-1-pro",
+    "doubaoseed21pro"
    ],
    "chat": false,
    "realm": "cn"

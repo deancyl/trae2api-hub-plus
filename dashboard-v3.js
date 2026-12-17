@@ -453,11 +453,23 @@
   async function discoverModels(silent, btn){
     if(state.discovering) return;
     state.discovering=true;
-    if(btn){ btn.disabled=true; btn.textContent='发现中…'; }
+    if(btn){ btn.disabled=true; btn.textContent='刷新中…'; }
     try{
+      let ref=null;
+      try{
+        ref=await postJSON('/models/refresh', {realm:realm(), sync_codex:true});
+      }catch(_e){}
       const r=await postJSON('/models/discover', {realm:realm()});
       const added=(r.added||[]).length;
-      if(!silent) toast('模型目录已刷新：'+(r.count||0)+' 个'+(added?('，新增 '+added):''), added?'ok':'');
+      const syncedCodex=!!(ref && ref.codex_catalog);
+      const changedLocal=!!(ref && ref.changed_realms && ref.changed_realms.length);
+      if(!silent){
+        let msg='模型目录已刷新：'+(r.count||0)+' 个';
+        if(changedLocal) msg+='（本地快照已更新）';
+        if(syncedCodex) msg+='（已同步 Codex）';
+        if(added) msg+='，新增 '+added;
+        toast(msg, (added||changedLocal||syncedCodex)?'ok':'');
+      }
       state.loaded.models=false;
       await loadModelsPage(true);
     }catch(e){

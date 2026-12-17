@@ -233,16 +233,81 @@ def summarize(old, new, detail=False):
 # 主流程
 # ---------------------------------------------------------------------------
 
-def write_snapshot(realm, snapshot, dry_run=False):
-    path = os.path.join(HERE, REALMS[realm][1])
+def snapshot_path(realm):
+    """返回指定区域的本地快照文件路径。"""
+    return os.path.join(HERE, REALMS[realm][1])
+
+
+def write_snapshot(realm, snapshot, dry_run=False, quiet=False):
+    path = snapshot_path(realm)
     if dry_run:
-        print("  -> [dry-run] 不写 %s" % REALMS[realm][1])
-        return
-    with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(snapshot, ensure_ascii=False, indent=1) + "\n")
-    print("  -> 写入 %s（%d 条，其中 chat 面 %d）"
-          % (REALMS[realm][1], len(snapshot["models"]),
-             sum(1 for m in snapshot["models"] if m.get("chat"))))
+        if not quiet:
+            print("  -> [dry-run] 不写 %s" % REALMS[realm][1])
+        return path
+    payload = json.dumps(snapshot, ensure_ascii=False, indent=1) + "\n"
+    tmp_path = "%s.tmp.%d" % (path, os.getpid())
+    try:
+        with io.open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+            fh.flush()
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    if not quiet:
+        print("  -> 写入 %s（%d 条，其中 chat 面 %d）"
+              % (REALMS[realm][1], len(snapshot["models"]),
+                 sum(1 for m in snapshot["models"] if m.get("chat"))))
+    return path
+
+
+def _snapshot_content_equal(old_path, new_snapshot):
+    """Compare models & chat_groups only (ignore generated_at / source timestamps)."""
+    if not os.path.isfile(old_path):
+        return False
+    try:
+        with io.open(old_path, encoding="utf-8-sig") as fh:
+            old_data = json.load(fh)
+    except Exception:                                      # noqa: BLE001
+        return False
+    if not isinstance(old_data, dict):
+        return False
+    return (old_data.get("models") == new_snapshot.get("models")
+            and old_data.get("chat_groups") == new_snapshot.get("chat_groups"))
+
+
+def refresh_from_db(realm, write=True, quiet=True):
+    """Programmatic entry used by trae_proxy (/models/refresh & autosync).
+
+    Reads local Trae client state.vscdb (read-only), builds a normalized snapshot,
+    and atomically updates trae_catalog_<realm>.json only when model content changed.
+    """
+    if realm not in REALMS:
+        raise ValueError("unknown realm: %r" % (realm,))
+    register_realm_paths()
+    db = state_db(realm)
+    if not db:
+        return {"ok": False, "realm": realm, "changed": False,
+                "error": "state.vscdb not found"}
+    groups, meta = read_model_list_map(db)
+    snapshot = C.build_snapshot(realm, groups, source=meta,
+                                generated_at=int(time.time()))
+    path = snapshot_path(realm)
+    changed = not _snapshot_content_equal(path, snapshot)
+    if write and changed:
+        write_snapshot(realm, snapshot, dry_run=False, quiet=quiet)
+    chat_count = sum(1 for m in snapshot["models"] if m.get("chat"))
+    return {
+        "ok": True,
+        "realm": realm,
+        "changed": changed,
+        "models": len(snapshot["models"]),
+        "chat_models": chat_count,
+        "path": path,
+    }
 
 
 def refresh_realm(realm, args):

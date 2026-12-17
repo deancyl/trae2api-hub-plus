@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.7"
+VERSION = "1.14.8"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -14581,37 +14581,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = self._payload_or_error()
             if payload is None:
                 return
-            refreshed = []
-            try:
-                import _refresh_catalog as _rc
-                _rc.register_realm_paths()
-                for _r in ("cn", "intl"):
-                    _db = _rc.state_db(_r)
-                    if _db:
-                        _rc.refresh_from_db(_r, write=True)
-                        refreshed.append(_r)
-            except Exception:
-                pass
-            if hasattr(trae_catalog, "reload"):
-                try:
-                    trae_catalog.reload()
-                except Exception:
-                    pass
-            added_solo = _sync_dynamic_solo_models()
-            codex_synced = None
-            if payload.get("sync_codex", True):
-                try:
-                    req_r = trae_realm(self._request_realm() or CURRENT_REALM)
-                    models = [model_entry(mid, meta, realm=req_r) for mid, meta in fetch_models(realm=req_r)]
-                    codex_synced = trae_agents.sync_codex_desktop_catalog(models)
-                except Exception:
-                    codex_synced = None
-            return self._json(200, {
-                "ok": True,
-                "refreshed_realms": refreshed,
-                "added_solo_models": added_solo,
-                "codex_catalog": codex_synced,
-            })
+            req_r = trae_realm(payload.get("realm") or self._request_realm() or CURRENT_REALM)
+            result = refresh_local_catalogs(
+                sync_codex=bool(payload.get("sync_codex", True)),
+                realm=req_r,
+            )
+            return self._json(200, result)
         is_account_route = (
             path.startswith("/accounts/")
             or path == "/realm"
@@ -14931,6 +14906,68 @@ def acc_realm(account):
     return account.realm if account else CURRENT_REALM
 
 
+def refresh_local_catalogs(sync_codex=True, realm=None, only_if_codex_exists=False):
+    """Refresh local Trae snapshots from client state.vscdb, reload catalog, and sync Codex."""
+    refreshed = []
+    changed_realms = []
+    errors = {}
+    try:
+        import _refresh_catalog as _rc
+        _rc.register_realm_paths()
+        for _r in ("cn", "intl"):
+            _db = _rc.state_db(_r)
+            if not _db:
+                continue
+            try:
+                res = _rc.refresh_from_db(_r, write=True)
+                if isinstance(res, dict) and res.get("ok"):
+                    refreshed.append(_r)
+                    if res.get("changed"):
+                        changed_realms.append(_r)
+                else:
+                    err = (res or {}).get("error") if isinstance(res, dict) else "refresh failed"
+                    errors[_r] = str(err)
+            except Exception as exc:
+                errors[_r] = "%s: %s" % (exc.__class__.__name__, exc)
+                log("models/refresh: %s failed: %s" % (_r, errors[_r]), tag="models")
+    except Exception as exc:
+        errors["_import"] = "%s: %s" % (exc.__class__.__name__, exc)
+        log("models/refresh: import failed: %s" % errors["_import"], tag="models")
+
+    if hasattr(trae_catalog, "reload"):
+        try:
+            trae_catalog.reload()
+        except Exception as exc:
+            errors["_reload"] = "%s: %s" % (exc.__class__.__name__, exc)
+            log("models/refresh: reload failed: %s" % errors["_reload"], tag="models")
+
+    added_solo = _sync_dynamic_solo_models()
+    req_r = trae_realm(realm or CURRENT_REALM)
+    models = [model_entry(mid, meta, realm=req_r) for mid, meta in fetch_models(realm=req_r)]
+    codex_synced = None
+    if sync_codex:
+        try:
+            codex_synced = trae_agents.sync_codex_desktop_catalog(
+                models, only_if_exists=only_if_codex_exists
+            )
+            if codex_synced:
+                log("models/refresh: updated Codex model catalog (%d models) -> %s"
+                    % (len(models), codex_synced), tag="models")
+        except Exception as exc:
+            errors["_codex"] = "%s: %s" % (exc.__class__.__name__, exc)
+            log("models/refresh: codex sync failed: %s" % errors["_codex"], tag="models")
+    return {
+        "ok": True,
+        "realm": req_r,
+        "count": len(models),
+        "refreshed_realms": refreshed,
+        "changed_realms": changed_realms,
+        "added_solo_models": added_solo,
+        "codex_catalog": codex_synced,
+        "errors": errors,
+    }
+
+
 class _CatalogAutoSyncWatcher(object):
     """Zero-network background watcher syncing local Trae state.vscdb -> Codex catalog."""
 
@@ -14954,13 +14991,32 @@ class _CatalogAutoSyncWatcher(object):
                 except OSError:
                     continue
                 prev = self._last_mtimes.get(realm)
-                if prev is None or mtime != prev:
+                should_refresh = False
+                if prev is None:
                     self._last_mtimes[realm] = mtime
-                    if prev is not None:
-                        _rc.refresh_from_db(realm, write=True)
-                        changed = True
-        except Exception:
-            pass
+                    snap_path = _rc.snapshot_path(realm) if hasattr(_rc, "snapshot_path") else ""
+                    if not snap_path or not os.path.isfile(snap_path):
+                        should_refresh = True
+                    else:
+                        try:
+                            if mtime > os.path.getmtime(snap_path):
+                                should_refresh = True
+                        except OSError:
+                            should_refresh = True
+                elif mtime != prev:
+                    self._last_mtimes[realm] = mtime
+                    should_refresh = True
+                if should_refresh:
+                    try:
+                        res = _rc.refresh_from_db(realm, write=True)
+                        if isinstance(res, dict) and res.get("changed"):
+                            changed = True
+                        elif not isinstance(res, dict):
+                            changed = True
+                    except Exception as exc:
+                        log("catalog-autosync: %s refresh failed: %s" % (realm, exc), tag="models")
+        except Exception as exc:
+            log("catalog-autosync: watcher error: %s" % exc, tag="models")
         if changed:
             if hasattr(trae_catalog, "reload"):
                 try:
@@ -14976,8 +15032,8 @@ class _CatalogAutoSyncWatcher(object):
                 if synced:
                     log("catalog-autosync: updated Codex model catalog (%d models) -> %s"
                         % (len(models), synced), tag="models")
-            except Exception:
-                pass
+            except Exception as exc:
+                log("catalog-autosync: codex sync failed: %s" % exc, tag="models")
 
     def _loop(self):
         self._sync_once(force_codex=True)

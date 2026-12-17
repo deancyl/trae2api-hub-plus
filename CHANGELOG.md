@@ -1,3 +1,24 @@
+## [1.14.8] - 2026-12-17
+
+### 修复：模型目录自动同步与手动刷新全链路修复 + 同步最新 CN 官方模型快照
+
+**根因**：
+1. `trae_proxy.py` 在 `POST /models/refresh`（托盘右键「刷新模型」）和后台 `_CatalogAutoSyncWatcher` 中调用了 `_refresh_catalog.refresh_from_db()`，但 `_refresh_catalog.py` 缺失该函数，且外层裸 `except Exception: pass` 将 `AttributeError` 静默吞掉，导致手动刷新与自动同步均未实际落盘；
+2. `_CatalogAutoSyncWatcher._sync_once()` 启动首轮（`prev is None`）只记录了 `state.vscdb` 的 `mtime` 却跳过同步，若 Trae 客户端在网关启动前已更新模型列表，后续不再改动数据库则永远漏同步；
+3. 看板「刷新目录」按钮仅调用只读的 `POST /models/discover`，未先触发 `POST /models/refresh` 刷新本地快照与 Codex 目录。
+
+**修复与更新**：
+1. **`_refresh_catalog.py`**：新增 `snapshot_path(realm)` 与 `refresh_from_db(realm, write=True)` 编程接口；`write_snapshot()` 升级为 `.tmp` + `os.replace()` 原子写入，并在模型内容无实质变化时跳过冗余覆写。
+2. **`trae_proxy.py`**：
+   - 抽取 `refresh_local_catalogs()` 供 `POST /models/refresh` 调用，返回 `refreshed_realms`、`changed_realms`、`codex_catalog` 与显式 `errors`，异常记录日志不再静默吞错；
+   - 修复 `_CatalogAutoSyncWatcher._sync_once()` 启动首轮逻辑：若快照缺失或 `state.vscdb` 比快照更新，立刻触发刷新、重载 `trae_catalog`、同步 SOLO 路由与 Codex 目录。
+3. **`dashboard-v3.js`**：看板「刷新目录」按钮先调用 `POST /models/refresh`（`sync_codex: true`）再调 `POST /models/discover`，并在提示中明确反馈本地快照更新与 Codex 同步状态。
+4. **`trae_catalog_cn.json`**：同步 2026-12-17 CN 官方最新模型目录（新增 `DeepSeek-V4.1-Flash-1214`、`Seed-2.2-Turbo`；`Kuka-T` 更名为 `Coze-2.2-Turbo`；更新 `MiniMax-M4` 费率 `0x -> 0.37x` 等；移除已下线的 `Seed-Evolving`）。
+
+**验证**：
+- 新增 `test_model_refresh.py`（3/3 PASS），覆盖 `refresh_from_db` 原子写入与幂等跳过、`_CatalogAutoSyncWatcher` 启动首轮自动同步、`refresh_local_catalogs` 契约；
+- `test_http_body_parsing` + `test_issue_solo` + `test_issue_solo_groups`（66/66）+ `test_issue_http.py`（0 failed）+ `_test_trae.py`（253/253）+ `scripts/check_clean_checkout.py` 全部通过。
+
 ## [1.14.7] - 2026-12-16
 
 ### 修复：大体积多模态请求体低内存 JSON 解析，且 `MemoryError` 不再误报为 400 `invalid JSON body`
