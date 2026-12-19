@@ -1,3 +1,15 @@
+## [1.14.9] - 2026-12-20
+
+### 更新：对齐 Trae CN Desktop 3.4.38 客户端指纹默认值 + 刷新 CN 模型目录快照
+
+1. **客户端指纹兜底对齐 `Trae CN 3.4.38`（`version_code: 20261216`）**：
+   - 将 `trae_client.py`、`trae_fingerprint.py`、`trae_proxy.py`、`trae_v5_client.py` 中的默认兜底版本号从 `3.4.36` / `20261124` 更新为 `3.4.38` / `20261216`（与本机实装 Trae CN 3.4.38 `product.json` 一致；已安装客户端环境仍优先自动探测本机 `product.json`）。
+2. **刷新 CN 官方模型目录快照（`trae_catalog_cn.json`）**：
+   - 同步 2026-12-20 最新 `state.vscdb` 费率与模型快照（全量 37 条 / chat 面 24 条；更新 `Coze-2.2-Turbo` 费率 `0.22x` 及 `DeepSeek-V4-Flash` / `DeepSeek-V4-Pro` 费率数据）。
+
+**验证**：
+- `test_v5_client` + `test_model_refresh` + `test_issue_solo_groups` + `test_http_body_parsing`（158/158 PASS）+ `_test_trae.py`（253/253 PASS）+ `scripts/check_clean_checkout.py` 全部通过。
+
 ## [1.14.8] - 2026-12-17
 
 ### 修复：模型目录自动同步与手动刷新全链路修复 + 同步最新 CN 官方模型快照

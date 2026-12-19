@@ -1146,8 +1146,8 @@ def build_v5_headers(account, client_meta=None):
     mid = str(extra.get("machine_id") or real_mid or os.environ.get("TRAE_MACHINE_ID") or fallback_mid).strip()
 
     meta = client_meta if isinstance(client_meta, dict) else {}
-    ide_ver = str(meta.get("ide_version") or "3.4.36").strip()
-    ver_code = str(meta.get("version_code") or "20261124").strip()
+    ide_ver = str(meta.get("ide_version") or "3.4.38").strip()
+    ver_code = str(meta.get("version_code") or "20261216").strip()
     ua = str(meta.get("ua") or ("Trae/%s" % ide_ver)).strip()
     os_ver = str(dev_info.get("os_version") or "Windows 11 Pro").strip()
     dev_type = str(dev_info.get("os_name") or "windows").strip().lower()
@@ -1796,9 +1796,9 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
 
 
 def build_v3_agent_headers(account, client_meta=None):
-    """Build Trae CN 3.4.36 /api/agent/v3/create_agent_task HTTP headers."""
+    """Build Trae CN 3.4.38 /api/agent/v3/create_agent_task HTTP headers."""
     headers = build_v5_headers(account, client_meta=client_meta)
-    ide_ver = headers.get("X-Ide-Version") or "3.4.36"
+    ide_ver = headers.get("X-Ide-Version") or "3.4.38"
     headers.update({
         "User-Agent": "TraeClient/TTNet",
         "App-Version": ide_ver,
@@ -1833,7 +1833,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
 
     caps, orig_to_full, full_to_orig = build_mcp_capabilities(payload.get("tools"))
     agent_type = agent_type_override or resolve_v5_agent_type(model_key, remote_agent_models=remote_agent_models)
-    ide_ver = str(ide_version or "3.4.36").strip()
+    ide_ver = str(ide_version or "3.4.38").strip()
     dev_id = str(device_id or "").strip()
 
     effort_val = extract_normalized_effort(payload)
@@ -1999,7 +1999,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
     used_store = store if store is not None else SESSION_STORE
     headers = build_v3_agent_headers(account, client_meta=client_meta)
     dev_id = headers.get("X-Device-Id") or ""
-    ide_ver = headers.get("X-Ide-Version") or "3.4.36"
+    ide_ver = headers.get("X-Ide-Version") or "3.4.38"
 
     body, state, full_to_orig, meta = build_v3_agent_request(
         account, payload, model_key,
@@ -2033,7 +2033,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 store=used_store, force_fresh=True,
                 remote_agent_models=remote_agent_models,
                 device_id=headers.get("X-Device-Id") or "",
-                ide_version=headers.get("X-Ide-Version") or "3.4.36",
+                ide_version=headers.get("X-Ide-Version") or "3.4.38",
                 use_max_mode=use_max_mode,
             )
             if before_send is not None:
@@ -2063,7 +2063,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                     agent_type_override=cur_agent,
                     remote_agent_models=remote_agent_models,
                     device_id=headers_std.get("X-Device-Id") or "",
-                    ide_version=headers_std.get("X-Ide-Version") or "3.4.36",
+                    ide_version=headers_std.get("X-Ide-Version") or "3.4.38",
                     use_max_mode=False,
                 )
                 if before_send is not None:
@@ -2102,7 +2102,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 agent_type_override=alt_agent,
                 remote_agent_models=remote_agent_models,
                 device_id=headers2.get("X-Device-Id") or "",
-                ide_version=headers2.get("X-Ide-Version") or "3.4.36",
+                ide_version=headers2.get("X-Ide-Version") or "3.4.38",
                 use_max_mode=False,
             )
             if before_send is not None:

@@ -102,7 +102,7 @@ def _detect_cn_client_meta():
                         break
                 except Exception:
                     pass
-    ide_ver = ide_ver or "3.4.36"
+    ide_ver = ide_ver or "3.4.38"
     ver_code = ver_code or IDE_VERSION_CODE
     ua = ua or ("Trae CN/%s" % ide_ver)
     return {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}

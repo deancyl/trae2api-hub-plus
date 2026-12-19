@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.8"
+VERSION = "1.14.9"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7137,9 +7137,9 @@ def _detect_trae_cn_client_meta():
                 except Exception:
                     pass
     if not ide_ver:
-        ide_ver = "3.4.36"
+        ide_ver = "3.4.38"
     if not ver_code:
-        ver_code = "20261124"
+        ver_code = "20261216"
     if not ua:
         ua = "Trae CN/%s" % ide_ver
     meta = {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
