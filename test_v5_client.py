@@ -3281,6 +3281,359 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(m_v3a.call_count, 1)
         V5.reset_v5_cooldown()
 
+    def test_v3_and_v5_sse_error_979_space_sensitive_content_400_zero_retry_zero_cooldown(self):
+        """Trae CN v3/v5 SSE error 979 and space-separated 'input sensitive content' must map to
+        HTTP 400 content_policy_rejected with 0 retries and 0 account cooldown (with or without status_mapper)."""
+        import tempfile
+        import trae_accounts as A
+
+        class _LinesResp:
+            def __init__(self, lines):
+                self._lines = [l.encode("utf-8") for l in lines]
+            def __iter__(self):
+                return iter(self._lines)
+
+        payloads = [
+            '{"code": 979, "message": "input sensitive content"}',
+            '{"code": 979, "message": "output sensitive content"}',
+            '{"code": 979, "message": "sensitive content"}',
+            '{"code": 979, "message": "blocked"}',
+            '{"code": 979, "message": ""}',
+            '{"code": 5000, "error": "input sensitive content", "message": "Request blocked"}',
+            '{"error": {"code": "979", "message": "内容安全拦截"}}',
+            '{"code": 0, "error": {"code": 979, "message": "blocked"}}',
+            '{"code": "0", "error": {"code": "979", "message": "blocked"}}',
+            '{"code": 5000, "error": {"code": 979, "message": "blocked"}}',
+        ]
+        for body in payloads:
+            err_lines = ["event: error", "data: " + body]
+            for parser in (V5.iter_v3_agent_deltas, V5.iter_v5_deltas):
+                for mapper in (P.trae_error_status, None):
+                    label = (parser.__name__, mapper.__name__ if mapper else "None", body)
+                    with self.assertRaises(P.UpstreamStatus) as ctx:
+                        list(parser(
+                            _LinesResp(err_lines),
+                            terminal_checker=P._terminal_provider_from_payload,
+                            status_mapper=mapper,
+                            upstream_error_cls=P.UpstreamStatus,
+                        ))
+                    exc = ctx.exception
+                    self.assertEqual(exc.status, 400, label)
+                    self.assertTrue(P._is_content_policy_error(exc.detail), (label, exc.detail))
+                    self.assertFalse(P.should_retry_envelope(exc, False, 0), label)
+                    _, etype = P.friendly_upstream_error(exc.status, exc.detail)
+                    self.assertEqual(etype, "content_policy_rejected", label)
+                    with tempfile.TemporaryDirectory() as td:
+                        acc = A.Account({"uid": "u-979", "token": "t", "realm": "cn"},
+                                        path=os.path.join(td, "u-979.json"), directory=td)
+                        with mock.patch.object(P, "_realm_ready_total", return_value=2):
+                            P._handle_envelope_account_cooldown(acc, exc, model="DeepSeek-V4.1-Flash-1214")
+                        self.assertTrue(acc.ready(model="DeepSeek-V4.1-Flash-1214"), label)
+
+    def test_content_policy_error_does_not_false_positive_on_979_substring(self):
+        """Bare '979' inside arbitrary error text (latency/port/id) must NOT trigger content-policy rejection."""
+        benign_texts = [
+            "upstream timeout after 979ms",
+            "request_id=19790 failed",
+            "port 9791 closed",
+            "v3 agent error 9790: temporary glitch",
+        ]
+        for text in benign_texts:
+            self.assertFalse(V5.is_content_policy_error(text), text)
+            self.assertFalse(P._is_content_policy_error(text), text)
+        self.assertTrue(V5.is_content_policy_code(979))
+        self.assertTrue(V5.is_content_policy_code("979"))
+        for bad_code in (True, False, None, "", 9790, 1979, "abc979", "979ms"):
+            self.assertFalse(V5.is_content_policy_code(bad_code), bad_code)
+
+    def test_trae_error_status_979_and_solo_deltas_content_policy(self):
+        """trae_error_status, _is_transient_upstream, trae_exc_code_detail, and _solo_deltas
+        must treat code 979 and space-separated sensitive content as HTTP 400 content_policy_rejected."""
+        import trae_client as TC
+
+        for code, msg, err in (
+            (979, "", ""),
+            (979, "input sensitive content", ""),
+            ("979", "blocked", ""),
+            (None, "", {"code": 979, "message": "blocked"}),
+            (0, "blocked", {"code": 979, "message": "blocked"}),
+            ("0", "blocked", {"code": "979", "message": "blocked"}),
+            (5000, "blocked", {"code": 979, "message": "blocked"}),
+            (5000, "output sensitive content", ""),
+        ):
+            st, detail, kind = P.trae_error_status(code, msg, err)
+            self.assertEqual(st, 400, (code, msg, err, detail))
+            self.assertEqual(kind, "content_policy_rejected", (code, msg, err, detail))
+            self.assertTrue(P._is_content_policy_error(detail), detail)
+
+        self.assertFalse(P._is_transient_upstream(502, "v3 agent error 979: input sensitive content"))
+        st_exc, d_exc = P.trae_exc_code_detail(TC.UpstreamError(979, "blocked"))
+        self.assertEqual(st_exc, 400)
+        self.assertTrue(P._is_content_policy_error(d_exc), d_exc)
+        st_str, d_str = P.trae_exc_code_detail(TC.UpstreamError("979", "blocked"))
+        self.assertEqual(st_str, 400, d_str)
+        self.assertTrue(P._is_content_policy_error(d_str), d_str)
+        nested_err = TC.UpstreamError(0, "blocked")
+        nested_err.payload = {"error": {"code": 979, "message": "blocked"}}
+        st_nest, d_nest = P.trae_exc_code_detail(nested_err)
+        self.assertEqual(st_nest, 400, d_nest)
+        self.assertTrue(P._is_content_policy_error(d_nest), d_nest)
+        bool_err = TC.UpstreamError(True, "blocked")
+        st_bool, _ = P.trae_exc_code_detail(bool_err)
+        self.assertNotEqual(st_bool, 401)
+
+        for solo_line in (
+            b'data: {"code": 979, "message": "blocked"}\n\n',
+            b'data: {"code": 0, "error": {"code": 979, "message": "blocked"}}\n\n',
+            b'data: {"code": 5000, "error": {"code": 979, "message": "blocked"}}\n\n',
+        ):
+            with self.assertRaises(P.UpstreamStatus) as ctx:
+                list(P._solo_deltas([solo_line]))
+            self.assertEqual(ctx.exception.status, 400, solo_line)
+            self.assertTrue(P._is_content_policy_error(ctx.exception.detail), (solo_line, ctx.exception.detail))
+
+    def test_v3_and_v5_http_400_space_sensitive_content_zero_retry_no_fallback(self):
+        """HTTP 400 with space-separated 'input sensitive content' must fail fast with 0 retries
+        and no fallback on both v5/generate and v3/create_agent_task."""
+        import io
+        import urllib.error
+
+        payload = {
+            "model": "deepseek-v4.1-flash",
+            "messages": [{"role": "user", "content": "sensitive prompt"}],
+        }
+        calls_v5 = []
+
+        def fake_v5(req, timeout=None):
+            calls_v5.append(req.full_url)
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 400, "Bad Request", {},
+                io.BytesIO(b'{"code":979,"message":"input sensitive content"}'),
+            )
+
+        V5.reset_v5_cooldown()
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+             mock.patch.object(P.urllib.request, "urlopen", side_effect=fake_v5) as m_open, \
+             mock.patch.object(P, "_ORIG_URLOPEN", m_open), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=AssertionError("must not fall back to v3-agent")), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to llm_utils_chat")):
+            with self.assertRaises(P.UpstreamStatus) as ctx_v5:
+                P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash")
+        self.assertEqual(ctx_v5.exception.status, 400)
+        self.assertTrue(P._is_content_policy_error(ctx_v5.exception.detail), ctx_v5.exception.detail)
+        self.assertEqual(calls_v5, [V5.V5_GENERATE_URL])
+
+        calls_v3 = []
+
+        def fake_v3(req, timeout=None):
+            calls_v3.append(req.full_url)
+            raise urllib.error.HTTPError(
+                V5.V3_AGENT_CREATE_URL, 400, "Bad Request", {},
+                io.BytesIO(b'{"code":979,"message":"input sensitive content"}'),
+            )
+
+        V5.mark_v5_5xx(60)
+        try:
+            with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+                 mock.patch.object(P, "catalog_meta_for", return_value={"max_mode": True}), \
+                 mock.patch.object(P.urllib.request, "urlopen", side_effect=fake_v3) as m_open, \
+                 mock.patch.object(P, "_ORIG_URLOPEN", m_open), \
+                 mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to llm_utils_chat")):
+                with self.assertRaises(P.UpstreamStatus) as ctx_v3:
+                    P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash")
+        finally:
+            V5.reset_v5_cooldown()
+        self.assertEqual(ctx_v3.exception.status, 400)
+        self.assertTrue(P._is_content_policy_error(ctx_v3.exception.detail), ctx_v3.exception.detail)
+        self.assertEqual(calls_v3, [V5.V3_AGENT_CREATE_URL])
+
+    def test_http_979_without_sensitive_text_zero_retry_no_fallback(self):
+        """HTTP error bodies carrying exact JSON code 979 without 'sensitive content' text
+        must still fail fast as HTTP 400 content_policy_rejected with 0 retries and 0 fallback."""
+        import io
+        import urllib.error
+
+        payload = {
+            "model": "deepseek-v4.1-flash",
+            "messages": [{"role": "user", "content": "trigger 979"}],
+        }
+        # Benign 9790/979ms must NOT trigger content-policy detection.
+        self.assertFalse(V5.is_content_policy_http_body(b'{"code":9790,"message":"timeout after 979ms"}'))
+        self.assertFalse(P._is_content_policy_http_body(b'{"code":9790,"message":"timeout after 979ms"}'))
+
+        # 1) v5/generate HTTP 400 {"code":979,"message":"blocked"}
+        calls_v5 = []
+
+        def fake_v5_400(req, timeout=None):
+            calls_v5.append(req.full_url)
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 400, "Bad Request", {},
+                io.BytesIO(b'{"code":979,"message":"blocked"}'),
+            )
+
+        V5.reset_v5_cooldown()
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+             mock.patch.object(P.urllib.request, "urlopen", side_effect=fake_v5_400) as m_open, \
+             mock.patch.object(P, "_ORIG_URLOPEN", m_open), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=AssertionError("must not fall back to v3-agent")), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to llm_utils_chat")):
+            with self.assertRaises(P.UpstreamStatus) as ctx_v5:
+                P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash")
+        self.assertEqual(ctx_v5.exception.status, 400)
+        self.assertTrue(P._is_content_policy_error(ctx_v5.exception.detail), ctx_v5.exception.detail)
+        self.assertEqual(calls_v5, [V5.V5_GENERATE_URL])
+
+        # 2) v3/create_agent_task (max_mode=True) HTTP 400 {"error":{"code":"979","message":"blocked"}}
+        calls_v3 = []
+
+        def fake_v3_400(req, timeout=None):
+            calls_v3.append(req.full_url)
+            raise urllib.error.HTTPError(
+                V5.V3_AGENT_CREATE_URL, 400, "Bad Request", {},
+                io.BytesIO(b'{"code":0,"error":{"code":"979","message":"blocked"}}'),
+            )
+
+        V5.mark_v5_5xx(60)
+        try:
+            with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+                 mock.patch.object(P, "catalog_meta_for", return_value={"max_mode": True}), \
+                 mock.patch.object(P.urllib.request, "urlopen", side_effect=fake_v3_400) as m_open, \
+                 mock.patch.object(P, "_ORIG_URLOPEN", m_open), \
+                 mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not fall back to llm_utils_chat")):
+                with self.assertRaises(P.UpstreamStatus) as ctx_v3:
+                    P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash")
+        finally:
+            V5.reset_v5_cooldown()
+        self.assertEqual(ctx_v3.exception.status, 400)
+        self.assertTrue(P._is_content_policy_error(ctx_v3.exception.detail), ctx_v3.exception.detail)
+        self.assertEqual(calls_v3, [V5.V3_AGENT_CREATE_URL])
+
+        # 3) v5/generate HTTP 502 {"code":5000,"error":{"code":979,"message":"blocked"}} on user_followup (stale retry code)
+        store = V5.V5SessionStore()
+        skey_fu = "k-979-followup"
+        cache_key_fu = "%s::%s::deepseek-v4.1-flash" % (self.acc.uid, skey_fu)
+        st_followup = V5.V5SessionState(cache_key_fu, "conv-979-fu")
+        st_followup.context_id = "ctx-979-fu"
+        st_followup.history_id_list = ["h1"]
+        st_followup.turn_count = 1
+        store.put(st_followup)
+        followup_payload = {
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "trigger 979"},
+            ],
+        }
+        calls_fu = []
+
+        def fake_v5_502(req, timeout=None):
+            calls_fu.append(req.full_url)
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 502, "Bad Gateway", {},
+                io.BytesIO(b'{"code":5000,"error":{"code":979,"message":"blocked"}}'),
+            )
+
+        V5.reset_v5_cooldown()
+        with mock.patch.object(V5.urllib.request, "urlopen", side_effect=fake_v5_502):
+            with self.assertRaises(urllib.error.HTTPError):
+                V5.open_v5_chat(
+                    self.acc, followup_payload, "deepseek-v4.1-flash",
+                    session_key=skey_fu, store=store,
+                )
+        self.assertEqual(calls_fu, [V5.V5_GENERATE_URL])
+        self.assertIsNotNone(store.get(cache_key_fu))
+
+        # 4) trae_solo_chat HTTP 400 {"code":979,"message":"blocked"}
+        raw_err = urllib.error.HTTPError(
+            "https://example.invalid/solo", 400, "Bad Request", {},
+            io.BytesIO(b'{"code":979,"message":"blocked"}'),
+        )
+        with mock.patch.object(P, "_open_solo_upstream", side_effect=raw_err):
+            with self.assertRaises(P.UpstreamStatus) as ctx_solo:
+                P.trae_solo_chat(self.acc, payload)
+        self.assertEqual(ctx_solo.exception.status, 400)
+        self.assertTrue(P._is_content_policy_error(ctx_solo.exception.detail), ctx_solo.exception.detail)
+
+        # 5) _handle_agent_solo (stream=True) catching HTTPError 400 {"code":979,"message":"blocked"}
+        raw_err_h = urllib.error.HTTPError(
+            "https://example.invalid/solo", 400, "Bad Request", {},
+            io.BytesIO(b'{"code":979,"message":"blocked"}'),
+        )
+        h = P.Handler.__new__(P.Handler)
+        h.path = "/v1/chat/completions"
+        h.headers = {}
+        h.key_info = None
+        h.client_address = ("127.0.0.1", 0)
+        captured = []
+        h._json = lambda status, obj: captured.append((status, obj))
+        h._error = lambda status, msg, etype="invalid_request_error": captured.append((status, msg, etype))
+        h._model_precheck = lambda *a, **kw: None
+        h._effective_realm = lambda m: "cn"
+        h._key_id_for_usage = lambda: None
+        fake_pool = mock.MagicMock()
+        fake_pool.pick.return_value = self.acc
+        with mock.patch.object(P, "POOL", fake_pool), \
+             mock.patch.object(P, "_open_solo_upstream", side_effect=raw_err_h), \
+             mock.patch.object(P, "record_error"):
+            h._handle_agent_solo({**payload, "stream": True})
+        self.assertTrue(captured)
+        self.assertEqual(captured[0][0], 400, captured[0])
+        self.assertEqual(captured[0][2], "content_policy_rejected", captured[0])
+
+        # 6) open_upstream on llm_raw_chat (TC._http_error + raw HTTPError) with code 979 and no sensitive text
+        import tempfile
+        import trae_accounts as A
+        import trae_client as TC
+
+        raw_bodies = (
+            b'{"code":979,"message":"blocked"}',
+            b'{"code":0,"error":{"code":"979","message":"blocked"}}',
+            b'{"code":5000,"error":{"code":979,"message":"blocked"}}',
+        )
+        for use_tc in (True, False):
+            for raw_body in raw_bodies:
+                with tempfile.TemporaryDirectory() as td:
+                    a1 = A.Account({"uid": "u-raw-979-1", "token": "t1", "realm": "intl"},
+                                   path=os.path.join(td, "u1.json"), directory=td)
+                    a2 = A.Account({"uid": "u-raw-979-2", "token": "t2", "realm": "intl"},
+                                   path=os.path.join(td, "u2.json"), directory=td)
+                    hit_uids = []
+
+                    def fake_open_chat(account, realm, body_obj, timeout=600, _raw=raw_body, _tc=use_tc):
+                        hit_uids.append(account.uid)
+                        http_exc = urllib.error.HTTPError(
+                            "https://example.invalid/api/ide/v1/llm_raw_chat",
+                            400, "Bad Request", {}, io.BytesIO(_raw),
+                        )
+                        raise (TC._http_error(http_exc) if _tc else http_exc)
+
+                    class _TwoPool979:
+                        max_inflight = 0
+                        affinity = mock.MagicMock()
+                        accounts = [a1, a2]
+                        def ready_accounts(self, realm=None, model=None):
+                            return [a for a in (a1, a2) if a.ready(model=model)]
+                        def pick_for_session(self, realm=None, session_key=None, exclude=None, model=None):
+                            ex = set(exclude or ())
+                            for a in (a1, a2):
+                                if a.uid not in ex and a.ready(model=model):
+                                    return a
+                            return None
+
+                    with mock.patch.object(P, "POOL", _TwoPool979()), \
+                         mock.patch.object(P, "pool_guard", return_value=(True, None, None)), \
+                         mock.patch.object(P, "trae_open_chat", side_effect=fake_open_chat):
+                        with self.assertRaises(P.UpstreamStatus) as ctx_up:
+                            P.open_upstream({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+                                            target_realm="intl")
+                    self.assertEqual(ctx_up.exception.status, 400, (use_tc, raw_body))
+                    self.assertTrue(P._is_content_policy_error(ctx_up.exception.detail),
+                                    (use_tc, raw_body, ctx_up.exception.detail))
+                    self.assertEqual(hit_uids, ["u-raw-979-1"], (use_tc, raw_body))
+                    self.assertTrue(a1.ready(model="gpt-4o"), (use_tc, raw_body))
+                    self.assertTrue(a2.ready(model="gpt-4o"), (use_tc, raw_body))
+
 
 if __name__ == "__main__":
     unittest.main()

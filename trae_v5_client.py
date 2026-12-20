@@ -653,6 +653,9 @@ _CONTENT_POLICY_TOKENS = (
     "input_sensitive_content",
     "output_sensitive_content",
     "sensitive_content",
+    "input sensitive content",
+    "output sensitive content",
+    "sensitive content",
     "sensitivecontent",
     "content_filter",
     "contentfilter",
@@ -662,6 +665,33 @@ _CONTENT_POLICY_TOKENS = (
     "input text data may contain",
 )
 
+_CONTENT_POLICY_CODES = (979,)
+
+
+def is_content_policy_code(code):
+    """Return True when an exact Trae business error code indicates content-safety rejection."""
+    if isinstance(code, bool):
+        return False
+    try:
+        return int(code) in _CONTENT_POLICY_CODES
+    except (TypeError, ValueError):
+        return False
+
+
+def _extract_error_code(obj):
+    """Return effective error code from an SSE/JSON error payload without masking nested 979."""
+    if not isinstance(obj, dict):
+        return None
+    code = obj.get("code")
+    err = obj.get("error")
+    if isinstance(err, dict):
+        inner = err.get("code")
+        if (code in (None, "", 0, "0") or isinstance(code, bool)) and inner not in (None, "", 0, "0"):
+            return inner
+        if is_content_policy_code(inner):
+            return inner
+    return code
+
 
 def is_content_policy_error(text):
     """Return True when upstream error text/code indicates deterministic content-safety rejection."""
@@ -669,6 +699,32 @@ def is_content_policy_error(text):
     if not low:
         return False
     return any(tok in low for tok in _CONTENT_POLICY_TOKENS)
+
+
+def is_content_policy_http_body(raw, max_bytes=65536):
+    """Return True when an HTTP error body matches content-policy text or exact JSON code 979."""
+    if raw is None:
+        return False
+    if isinstance(raw, (bytes, bytearray)):
+        raw_bytes = bytes(raw)
+        probe = raw_bytes[:2048].decode("utf-8", "replace")
+    else:
+        probe = str(raw)[:2048]
+        raw_bytes = str(raw).encode("utf-8", "replace")
+    if is_content_policy_error(probe):
+        return True
+    if len(raw_bytes) <= max_bytes:
+        try:
+            obj = json.loads(raw_bytes.decode("utf-8-sig", "replace"))
+        except Exception:
+            return False
+        if isinstance(obj, dict):
+            if is_content_policy_code(_extract_error_code(obj)):
+                return True
+            err = obj.get("error")
+            if isinstance(err, dict) and is_content_policy_code(err.get("code")):
+                return True
+    return False
 
 
 def _peek_http_error_body(exc, max_bytes=65536):
@@ -1349,7 +1405,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
             except urllib.error.HTTPError as exc_std:
                 if exc_std.code in (400, 422):
                     raw_std = _peek_http_error_body(exc_std)
-                    if is_content_policy_error(raw_std[:2048].decode("utf-8", "replace")):
+                    if is_content_policy_http_body(raw_std):
                         raise
                 if exc_std.code != 400:
                     raise
@@ -1378,10 +1434,10 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         err_probe = ""
-        if exc.code in (400, 403, 422):
+        if exc.code in (400, 403, 422) or exc.code in _V5_STALE_RETRY_CODES:
             raw_err = _peek_http_error_body(exc)
             err_probe = raw_err[:2048].decode("utf-8", "replace")
-            if exc.code in (400, 422) and is_content_policy_error(err_probe):
+            if is_content_policy_http_body(raw_err):
                 raise
         is_ctx_scope_403 = (
             exc.code == 403
@@ -1414,7 +1470,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
             except urllib.error.HTTPError as exc_fresh:
                 if exc_fresh.code in (400, 422):
                     raw_fresh = _peek_http_error_body(exc_fresh)
-                    if is_content_policy_error(raw_fresh[:2048].decode("utf-8", "replace")):
+                    if is_content_policy_http_body(raw_fresh):
                         raise
                 if exc_fresh.code != 400:
                     raise
@@ -1709,13 +1765,16 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 term = terminal_checker(obj)
                 if term is not None:
                     raise term
-            code = obj.get("code")
+            code = _extract_error_code(obj)
             msg = format_upstream_error_message(obj, default_msg="v5 error")
             if callable(status_mapper):
-                st, _, _ = status_mapper(code, msg)
-                raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
-            st = 400 if is_content_policy_error("%s %s" % (code or "", msg)) else 502
-            raise upstream_error_cls(st, "v5 error %s: %s" % (code, msg))
+                st, _, kind = status_mapper(code, msg)
+                tag = " content_policy_rejected" if kind == "content_policy_rejected" and not is_content_policy_error(msg) else ""
+                raise upstream_error_cls(st, "v5 error %s%s: %s" % (code, tag, msg))
+            is_cp = is_content_policy_code(code) or is_content_policy_error(msg)
+            st = 400 if is_cp else 502
+            tag = " content_policy_rejected" if is_cp and not is_content_policy_error(msg) else ""
+            raise upstream_error_cls(st, "v5 error %s%s: %s" % (code, tag, msg))
 
         if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
             isinstance(obj.get("position"), int) and obj.get("queue_id")
@@ -2139,9 +2198,9 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        if exc.code in (400, 422):
+        if exc.code in (400, 422) or exc.code in _V5_STALE_RETRY_CODES:
             raw_err = _peek_http_error_body(exc)
-            if is_content_policy_error(raw_err[:2048].decode("utf-8", "replace")):
+            if is_content_policy_http_body(raw_err):
                 raise
         if exc.code in _V5_STALE_RETRY_CODES and meta.get("mode") == "user_followup":
             try:
@@ -2210,7 +2269,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 except urllib.error.HTTPError as exc_std:
                     if exc_std.code in (400, 422):
                         raw_std = _peek_http_error_body(exc_std)
-                        if is_content_policy_error(raw_std[:2048].decode("utf-8", "replace")):
+                        if is_content_policy_http_body(raw_std):
                             raise
                     if exc_std.code != 400:
                         raise
@@ -2369,13 +2428,16 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 term = terminal_checker(obj)
                 if term is not None:
                     raise term
-            code = obj.get("code")
+            code = _extract_error_code(obj)
             msg = format_upstream_error_message(obj, default_msg="v3 agent error")
             if callable(status_mapper):
-                st, _, _ = status_mapper(code, msg)
-                raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
-            st = 400 if is_content_policy_error("%s %s" % (code or "", msg)) else 502
-            raise upstream_error_cls(st, "v3 agent error %s: %s" % (code, msg))
+                st, _, kind = status_mapper(code, msg)
+                tag = " content_policy_rejected" if kind == "content_policy_rejected" and not is_content_policy_error(msg) else ""
+                raise upstream_error_cls(st, "v3 agent error %s%s: %s" % (code, tag, msg))
+            is_cp = is_content_policy_code(code) or is_content_policy_error(msg)
+            st = 400 if is_cp else 502
+            tag = " content_policy_rejected" if is_cp and not is_content_policy_error(msg) else ""
+            raise upstream_error_cls(st, "v3 agent error %s%s: %s" % (code, tag, msg))
 
         if cur_event in ("request_wait_in_queue", "queue_status", "queue_position") or (
             isinstance(obj.get("position"), int) and obj.get("queue_id")

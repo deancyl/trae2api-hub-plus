@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.10"
+VERSION = "1.14.11"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7648,6 +7648,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     before_send=_check_outbound_context,
                 )
             except urllib.error.HTTPError as exc:
+                raw = b""
                 detail = ""
                 detail_probe = ""
                 terminal = None
@@ -7668,7 +7669,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                         pass
                 if terminal is not None:
                     raise terminal from exc
-                if _is_content_policy_error(detail_probe):
+                if _is_content_policy_http_body(raw):
                     raise UpstreamStatus(
                         400,
                         "v5 %s HTTP %s content_policy_rejected: %s"
@@ -7705,6 +7706,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 before_send=_check_outbound_context,
             )
         except urllib.error.HTTPError as exc:
+            raw = b""
             detail = ""
             detail_probe = ""
             terminal = None
@@ -7725,7 +7727,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     pass
             if terminal is not None:
                 raise terminal from exc
-            if _is_content_policy_error(detail_probe):
+            if _is_content_policy_http_body(raw):
                 raise UpstreamStatus(
                     400,
                     "v3-agent %s HTTP %s content_policy_rejected: %s"
@@ -7778,7 +7780,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
             except Exception:
                 pass
         detail_probe = raw[:2048].decode("utf-8", "replace")
-        if _is_content_policy_error(detail_probe):
+        if _is_content_policy_http_body(raw):
             try:
                 exc.close()
             except Exception:
@@ -7905,13 +7907,20 @@ def _solo_deltas(resp):
             raise terminal
         if event.get("code") not in (None, 0, "0") or event.get("error"):
             code = event.get("code")
+            if isinstance(event.get("error"), dict):
+                inner_code = event["error"].get("code")
+                if (code in (None, "", 0, "0") or isinstance(code, bool)) and inner_code not in (None, "", 0, "0"):
+                    code = inner_code
+                elif _is_content_policy_code(inner_code):
+                    code = inner_code
             try:
                 import trae_v5_client as _v5c
                 message = _v5c.format_upstream_error_message(event, default_msg="")
             except Exception:
                 message = event.get("message") or event.get("msg") or event.get("error") or ""
-            status, _, _ = trae_error_status(code, message)
-            raise UpstreamStatus(status, "solo error %s: %s" % (code, message))
+            status, _, kind = trae_error_status(code, message)
+            tag = " content_policy_rejected" if kind == "content_policy_rejected" and not _is_content_policy_error(message) else ""
+            raise UpstreamStatus(status, "solo error %s%s: %s" % (code, tag, message))
         delta = {}
         if event.get("reasoning_content"):
             rtxt = str(event["reasoning_content"])
@@ -8015,7 +8024,7 @@ def trae_solo_chat(account, payload, timeout=180):
             if raw is None:
                 raw = exc.read(2000)
             detail = raw[:2000].decode("utf-8", "replace")
-        if _is_content_policy_error(detail):
+        if _is_content_policy_http_body(raw):
             raise UpstreamStatus(400, "solo HTTP %s content_policy_rejected: %s" % (exc.code, detail[:800])) from exc
         raise RuntimeError("solo HTTP %s: %s" % (exc.code, detail[:800])) from exc
     text, reasoning = [], []
@@ -8090,24 +8099,34 @@ def trae_exc_code_detail(exc):
     if isinstance(code, str) and code.strip() and code.strip().lower() not in message.lower():
         err_tags.append(code.strip())
     payload = getattr(exc, "payload", None)
+    inner_code = None
     if isinstance(payload, dict):
         inner_err = payload.get("error")
         if isinstance(inner_err, str) and inner_err.strip() and inner_err.strip().lower() not in message.lower():
             err_tags.append(inner_err.strip())
         elif isinstance(inner_err, dict):
+            inner_code = inner_err.get("code")
             for _k in ("code", "type"):
                 _v = inner_err.get(_k)
-                if isinstance(_v, str) and _v.strip() and _v.strip().lower() not in message.lower():
-                    err_tags.append(_v.strip())
+                if isinstance(_v, (str, int)) and not isinstance(_v, bool):
+                    _vs = str(_v).strip()
+                    if _vs and _vs.lower() not in message.lower():
+                        err_tags.append(_vs)
     if err_tags:
         message = "%s: %s" % (" ".join(dict.fromkeys(err_tags)), message)
-    if isinstance(code, int) and code in TRAE_ERROR_MAP:
-        http_status, kind = TRAE_ERROR_MAP[code]
-        return http_status, "trae %s %s: %s" % (code, kind,
+    eff_code = code
+    if (eff_code in (None, "", 0, "0") or isinstance(eff_code, bool)) and inner_code not in (None, "", 0, "0"):
+        eff_code = inner_code
+    elif _is_content_policy_code(inner_code):
+        eff_code = inner_code
+    code_i = _parse_trae_error_code(eff_code)
+    if code_i is not None and code_i in TRAE_ERROR_MAP:
+        http_status, kind = TRAE_ERROR_MAP[code_i]
+        return http_status, "trae %s %s: %s" % (code_i, kind,
                                                 str(message)[:300])
-    if isinstance(status, int) and status >= 400:
+    if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
         return status, str(message)[:400]
-    if isinstance(code, int) and 400 <= code < 600:
+    if isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 600:
         return code, str(message)[:400]
     return 502, str(message)[:400]
 
@@ -8377,6 +8396,7 @@ def trae_refresh_account(account, realm=None, force=False):
 
 # ---- 上游错误码映射（PROTOCOL §六 / §11.4）--------------------------------
 TRAE_ERROR_MAP = {
+    979: (400, "content_policy_rejected"),  # Trae CN v3 内容安全审核拒绝 -> 400，0 重试/0 冷却
     1001: (401, "auth"),             # 鉴权失败 -> 刷新 token / 换号
     4001: (400, "invalid_request"),  # 参数非法 -> 直接回客户端，不重试
     3003: (502, "prompt_pipeline"),
@@ -8394,10 +8414,13 @@ def trae_error_status(code, message="", error=""):
 
     detail 里带 kind 与原始文案，供客户端错误消息和日志展示。
     """
-    try:
-        code_i = int(code)
-    except (TypeError, ValueError):
-        code_i = 0
+    if isinstance(error, dict):
+        inner_code = error.get("code")
+        if (code in (None, "", 0, "0") or isinstance(code, bool)) and inner_code not in (None, "", 0, "0"):
+            code = inner_code
+        elif _is_content_policy_code(inner_code):
+            code = inner_code
+    code_i = _parse_trae_error_code(code) or 0
     err_tag = ""
     if isinstance(error, dict):
         err_tag = str(error.get("code") or error.get("type") or "").strip()
@@ -9177,6 +9200,9 @@ _CLIENT_FAULT_MARKERS = (
     "input_sensitive_content",
     "output_sensitive_content",
     "sensitive_content",
+    "input sensitive content",
+    "output sensitive content",
+    "sensitive content",
     "content_filter",
     "content_policy_rejected",
 )
@@ -9193,7 +9219,26 @@ _CONTENT_POLICY_MARKERS = (
     "sensitive_content",
     "input_sensitive_content",
     "output_sensitive_content",
+    "sensitive content",
+    "input sensitive content",
+    "output sensitive content",
 )
+
+
+def _parse_trae_error_code(code):
+    """Parse an exact numeric/string Trae business error code, rejecting booleans."""
+    if isinstance(code, bool):
+        return None
+    try:
+        return int(code)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_content_policy_code(code):
+    """Return True when an exact Trae business code maps to content_policy_rejected."""
+    code_i = _parse_trae_error_code(code)
+    return code_i is not None and TRAE_ERROR_MAP.get(code_i) == (400, "content_policy_rejected")
 
 
 def _is_content_policy_error(exc_or_detail):
@@ -9203,6 +9248,32 @@ def _is_content_policy_error(exc_or_detail):
     if not low:
         return False
     return any(m in low for m in _CONTENT_POLICY_MARKERS)
+
+
+def _is_content_policy_http_body(raw, max_bytes=64 * 1024):
+    """Return True when an HTTP error body matches content-policy markers or exact JSON code 979."""
+    if raw is None:
+        return False
+    if isinstance(raw, (bytes, bytearray)):
+        raw_bytes = bytes(raw)
+        probe = raw_bytes[:2048].decode("utf-8", "replace")
+    else:
+        probe = str(raw)[:2048]
+        raw_bytes = str(raw).encode("utf-8", "replace")
+    if _is_content_policy_error(probe):
+        return True
+    if len(raw_bytes) <= max_bytes:
+        try:
+            obj = json.loads(raw_bytes.decode("utf-8-sig", "replace"))
+        except Exception:
+            return False
+        if isinstance(obj, dict):
+            if _is_content_policy_code(obj.get("code")):
+                return True
+            err = obj.get("error")
+            if isinstance(err, dict) and _is_content_policy_code(err.get("code")):
+                return True
+    return False
 
 
 def _is_transient_upstream(code, detail):
@@ -9279,7 +9350,7 @@ def friendly_upstream_error(code, detail):
                 % (detail[:200] or "(无详情)"), "authentication_error")
     # 0.7) 上游内容安全审核（确定性拒绝，0 重试、不冷却账号，先于空返回与瞬时判断）
     if _is_content_policy_error(detail):
-        return ("上游内容安全审核未通过（input_sensitive_content / DataInspectionFailed）："
+        return ("上游内容安全审核未通过（979 / input_sensitive_content / DataInspectionFailed）："
                 "输入或上下文可能触发内容安全策略，属确定性拒绝、重试无效且未冷却账号。"
                 "请检查/缩短输入（系统提示词、超长历史、工具输出或粘贴文本）后重试。上游详情：%s"
                 % detail[:300],
@@ -9803,7 +9874,7 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                         raw = exc.read(64 * 1024 + 1)
                     detail_probe = raw[:2048].decode("utf-8", "replace")
                     detail = detail_probe[:600]
-                    if _is_content_policy_error(detail_probe) and not _is_content_policy_error(detail):
+                    if _is_content_policy_http_body(raw) and not _is_content_policy_error(detail):
                         detail = "content_policy_rejected: " + detail
                     if len(raw) <= 64 * 1024:
                         terminal = _terminal_provider_from_payload(_trae_json_or_none(raw))
@@ -13140,7 +13211,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw = getattr(exc, "_trae_raw_body", None)
                 if raw is None:
                     try:
-                        raw = exc.read(2048)
+                        raw = exc.read(65537)
                     except Exception:
                         raw = b""
                 try:
@@ -13148,10 +13219,11 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 detail = raw[:2048].decode("utf-8", "replace")
-                if _is_content_policy_error(detail):
-                    record_error(model, 400, detail[:300],
+                if _is_content_policy_http_body(raw):
+                    cp_detail = detail if _is_content_policy_error(detail) else ("content_policy_rejected: " + detail)
+                    record_error(model, 400, cp_detail[:300],
                                  elapsed_ms=int((time.monotonic()-started)*1000))
-                    msg, etype = friendly_upstream_error(400, detail)
+                    msg, etype = friendly_upstream_error(400, cp_detail)
                     return self._error(400, msg, etype)
                 record_error(model, 502, "solo HTTP %s: %s" % (exc.code, detail[:160]),
                              elapsed_ms=int((time.monotonic()-started)*1000))

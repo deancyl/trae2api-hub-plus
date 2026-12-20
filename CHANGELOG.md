@@ -1,3 +1,27 @@
+## [1.14.11] - 2026-12-20
+
+### 修复：Trae CN 内容安全拒绝（`979` / `input sensitive content`）不再误判 502 与无效重试
+
+**白话总结**：
+以前在 Trae CN `v3` 接口触发内容审核被拦时，上游返回的是错误码 `979` 和带空格的提示 `input sensitive content`。网关之前只认下划线写法 `input_sensitive_content`，不认识空格写法，也不认识 `979` 这个错误码，结果把它当成“网络瞬时抖动（502）”在同一账号上连着白重试 3 次，既白等了将近 9 秒，又反复撞上游风控。现在网关已经补齐了空格写法和 `979` 精确识别（包括嵌套在 JSON 里的 `error.code: 979` 以及不带敏感词文本的纯错误码响应），遇到这种确定性拒绝会立刻以 HTTP `400` 返回明确中文提示，0 重试、0 回退、0 换号、也不冷却账号，同时保护原有会话不被误销毁。
+
+**技术细节**：
+1. **统一补齐空格写法与 `979` 错误码映射（`trae_v5_client.py` / `trae_proxy.py`）**：
+   - `_CONTENT_POLICY_TOKENS`（`trae_v5_client.py`）、`_CLIENT_FAULT_MARKERS` 与 `_CONTENT_POLICY_MARKERS`（`trae_proxy.py`）新增 `input sensitive content`、`output sensitive content`、`sensitive content`；
+   - `trae_proxy.py` 的 `TRAE_ERROR_MAP` 新增 `979: (400, "content_policy_rejected")`（单一真相来源），`trae_v5_client.py` 新增 `_CONTENT_POLICY_CODES = (979,)`；
+   - `friendly_upstream_error()` 的中文提示同步补充 `979`。
+2. **有界 JSON 错误体与精确错误码解析（防 `9790` / `bool` 误判与嵌套码屏蔽）**：
+   - `trae_v5_client.py` 新增 `is_content_policy_code()`、`_extract_error_code()` 与 `is_content_policy_http_body(raw, max_bytes=65536)`；
+   - `trae_proxy.py` 新增 `_parse_trae_error_code()`、`_is_content_policy_code()` 与 `_is_content_policy_http_body(raw, max_bytes=64 * 1024)`（兼容 UTF-8 BOM、显式拒绝 `bool` 与 `9790`/`979ms` 等子串误判）；
+   - 修复 `_solo_deltas`、`trae_error_status`、`trae_exc_code_detail`、`iter_v5_deltas`、`iter_v3_agent_deltas` 中顶层 `code: 0 / "0" / 5000` 或 `bool` 屏蔽嵌套 `error.code: 979`，以及 `trae_exc_code_detail` 遗漏字符串 `"979"` 与嵌套整数码的问题。
+3. **全链路 HTTP 错误分支接入 0 重试 / 0 回退 / 会话保护**：
+   - `open_v5_chat`、`open_v3_agent_chat`（含 `_V5_STALE_RETRY_CODES` 覆盖的 `500/502/503/504` 分支，防止 `user_followup` 误失效会话并重发）、`_open_solo_upstream`（3 处 `HTTPError` 分支）、`trae_solo_chat`、`open_upstream` 与 `_handle_agent_solo`（读取上限扩至 `65537` 字节并补标 `content_policy_rejected:`）全部接入 `is_content_policy_http_body()` / `_is_content_policy_http_body()`。
+
+**验证**：
+- `test_v5_client.py` 新增及增强回归测试（**99/99 PASS**），覆盖：空格形式 `input sensitive content`、纯 JSON `code: 979`（无文本）、外层 `0 / "0" / 5000` 包裹嵌套 `979`、字符串 `"979"`、`bool` 防御、`9790`/`979ms` 负例，以及 `v5/generate`、`v3/create_agent_task`（`max_mode=True`）、`user_followup`、`trae_solo_chat`、`_handle_agent_solo`、`open_upstream` 均 0 重试 / 0 回退 / 0 换号 / 0 冷却；
+- 全量测试套件：`test_*.py` **472/476 PASS**（仅保留 4 项既有的 `test_issue_risk.py` 冷却字段断言不一致，与本次改动无关）；
+- `scripts/check_clean_checkout.py` 通过。
+
 ## [1.14.10] - 2026-12-20
 
 ### 修复：解决 `DeepSeek-V4.1-Flash-1214` / `Qwen3.8-Flash` 等模型在 Codex 下“工具调用不可用”死循环
