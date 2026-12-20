@@ -3141,6 +3141,146 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(seqs, sorted(seqs))
         self.assertEqual(len(seqs), len(set(seqs)), f"duplicate sequence_number in {seqs}")
 
+    def test_v3_agent_unwraps_run_mcp_envelope_instead_of_treating_as_internal(self):
+        """v3/create_agent_task wraps MCP calls in run_mcp for deepseek-v4.1-flash-1214 / qwen3.8-flash;
+        iter_v3_agent_deltas must unwrap them into the declared Codex tool instead of dropping them."""
+        sse_lines = [
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_rm1","tool_name":"run_mcp","arguments":"{}"}\n',
+            "event:tool_call\n",
+            'data:{"toolcall_id":"call_rm1","tool_name":"run_mcp","arguments":"{\\"args\\":{\\"cmd\\":\\"echo hi\\"},\\"server_name\\":\\"codex\\",\\"tool_name\\":\\"exec_command\\"}"}\n',
+            "event:turn_completion\n",
+            'data:{"finish_reason":"tool_calls"}\n',
+        ]
+        st = V5.V5SessionState("k_rm1", "conv_rm1")
+        st.history_id_list = ["hid_1"]
+        resp = V5.V3AgentStreamResponse(
+            FakeStream(sse_lines), st,
+            {"mcp_codex_exec_command": "exec_command", "exec_command": "exec_command"},
+            turn_count=1, store=self.store, account=self.acc, request_body={"conversation_id": "conv_rm1"},
+        )
+        with mock.patch.object(V5, "_open_v3_agent_internal_continuation",
+                               side_effect=AssertionError("run_mcp must not be treated as internal tool")):
+            deltas = list(V5.iter_v3_agent_deltas(resp))
+        tcs = [d["tool_calls"] for d, _, _ in deltas if isinstance(d, dict) and d.get("tool_calls")]
+        self.assertEqual(len(tcs), 1)
+        tc = tcs[0][0]
+        self.assertEqual(tc["id"], "call_rm1")
+        self.assertEqual(tc["function"]["name"], "exec_command")
+        self.assertEqual(json.loads(tc["function"]["arguments"]), {"cmd": "echo hi"})
+
+    def test_v5_and_v3_unwrap_run_mcp_edge_cases(self):
+        """run_mcp unwrapping handles prefixed names, string args, literal declared run_mcp, and foreign servers."""
+        f2o = {"mcp_codex_exec_command": "exec_command", "exec_command": "exec_command"}
+        # Prefixed inner tool_name and JSON-string inner args
+        self.assertEqual(
+            V5._unwrap_run_mcp_tool_call(
+                "run_mcp",
+                json.dumps({"server_name": "codex", "tool_name": "mcp_codex_exec_command", "arguments": '{"cmd":"ls"}'}),
+                f2o,
+            ),
+            ("exec_command", '{"cmd": "ls"}'),
+        )
+        # Missing inner args defaults to '{}'
+        self.assertEqual(
+            V5._unwrap_run_mcp_tool_call(
+                "run_mcp",
+                json.dumps({"server_name": "codex", "tool_name": "exec_command"}),
+                f2o,
+            ),
+            ("exec_command", "{}"),
+        )
+        # Foreign server / undeclared inner tool must NOT unwrap
+        self.assertIsNone(
+            V5._unwrap_run_mcp_tool_call(
+                "run_mcp",
+                json.dumps({"server_name": "other", "tool_name": "unknown_tool", "args": {}}),
+                f2o,
+            )
+        )
+        # When caller literally declared a tool named run_mcp, leave it untouched
+        self.assertIsNone(
+            V5._unwrap_run_mcp_tool_call(
+                "run_mcp",
+                json.dumps({"server_name": "codex", "tool_name": "exec_command", "args": {"cmd": "ls"}}),
+                {"mcp_codex_run_mcp": "run_mcp", "run_mcp": "run_mcp"},
+            )
+        )
+
+    def test_v5_toolsearch_only_metadata_fails_fast_without_leaking_or_internal_hops(self):
+        """When v5/generate reports allowed_tool_names=['ToolSearch'] and emits ToolSearch,
+        fail fast with 502 instead of burning internal hops or leaking ToolSearch to Codex."""
+        sse_lines = [
+            "event:context_config\n",
+            'data:{"context_id":"ctx_ts"}\n',
+            "event:metadata\n",
+            'data:{"model":"deepseek-v4.1-flash-1214__max","allowed_tool_names":["ToolSearch"],"allowed_deferred_tool_names":[]}\n',
+            "event:history\n",
+            'data:{"history":{"history_id":"hid_ts1"}}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_ts1","tool_name":"ToolSearch","arguments_delta":"{\\"tool_names\\":[\\"mcp_codex_exec\\"]}","execution_target":"cloud"}\n',
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_ts1","tool_name":"ToolSearch","arguments_delta":"{\\"tool_names\\":[\\"_command\\"]}","execution_target":"cloud"}\n',
+            "event:request_completion\n",
+            'data:{"status":"completed","finish_reason":"tool_calls"}\n',
+        ]
+        st = V5.V5SessionState("k_ts", "conv_ts")
+        st.context_id = "ctx_ts"
+        st.history_id_list = ["hid_ts1"]
+        self.store.put(st)
+        resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), st,
+            {"mcp_codex_exec_command": "exec_command", "exec_command": "exec_command"},
+            turn_count=1, store=self.store, account=self.acc,
+        )
+        with mock.patch.object(V5, "_open_v5_internal_continuation",
+                               side_effect=AssertionError("must not waste internal hops on ToolSearch-only runtime")):
+            with self.assertRaises(P.UpstreamStatus) as ctx:
+                list(V5.iter_v5_deltas(resp, upstream_error_cls=P.UpstreamStatus))
+        code, detail = P.trae_exc_code_detail(ctx.exception)
+        self.assertEqual(code, 502)
+        self.assertIn("ToolSearch", detail)
+        self.assertIsNone(self.store.get("k_ts"))
+
+    def test_v5_toolsearch_exhausted_hops_never_leaks_to_client(self):
+        """Even without metadata, exhausting internal hops on ToolSearch must fail closed with 502."""
+        sse_lines = [
+            "event:tool_call_delta\n",
+            'data:{"index":0,"tool_call_id":"call_ts2","tool_name":"ToolSearch","arguments_delta":"{\\"tool_names\\":[\\"mcp_codex_exec_command\\"]}"}\n',
+            "event:request_completion\n",
+            'data:{"status":"completed","finish_reason":"tool_calls"}\n',
+        ]
+        resp = V5.V5StreamResponse(
+            FakeStream(sse_lines), None,
+            {"mcp_codex_exec_command": "exec_command", "exec_command": "exec_command"},
+            turn_count=1, store=self.store, account=self.acc,
+        )
+        resp._internal_hops = 2
+        with self.assertRaises(P.UpstreamStatus) as ctx:
+            list(V5.iter_v5_deltas(resp, upstream_error_cls=P.UpstreamStatus))
+        code, detail = P.trae_exc_code_detail(ctx.exception)
+        self.assertEqual(code, 502)
+        self.assertIn("ToolSearch", detail)
+
+    def test_solo_agent_only_with_tools_routes_directly_to_v3_create_agent_task(self):
+        """Remote-only CN models with tools route directly to v3/create_agent_task to avoid v5 ToolSearch sandbox."""
+        V5.reset_v5_cooldown()
+        fake_v3a = V5.V3AgentStreamResponse(FakeStream([]), None, {}, 1, store=self.store)
+        payload_with_tools = {
+            "model": "DeepSeek-V4.1-Flash-1214",
+            "messages": [{"role": "user", "content": "check project"}],
+            "tools": [{"type": "function", "function": {"name": "exec_command", "parameters": {"type": "object", "properties": {}}}}],
+        }
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_STRICT": "0"}), \
+             mock.patch.object(P, "SOLO_AGENT_ONLY", set(P.SOLO_AGENT_ONLY) | {"deepseek-v4.1-flash-1214"}), \
+             mock.patch.object(V5, "open_v5_chat") as m_v5, \
+             mock.patch.object(V5, "open_v3_agent_chat", return_value=fake_v3a) as m_v3a:
+            res = P._open_solo_upstream(self.acc, payload_with_tools, "deepseek-v4.1-flash-1214")
+        self.assertIs(res, fake_v3a)
+        self.assertEqual(m_v5.call_count, 0)
+        self.assertEqual(m_v3a.call_count, 1)
+        V5.reset_v5_cooldown()
+
 
 if __name__ == "__main__":
     unittest.main()

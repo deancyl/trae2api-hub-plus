@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.9"
+VERSION = "1.14.10"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7620,8 +7620,20 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         _cn_meta = catalog_meta_for(model_key or display_name, "cn") or {}
         _cn_use_max = bool(_cn_meta.get("max_mode"))
 
-        # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown)
-        if not trae_v5_client.is_v5_cooled_down():
+        # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown,
+        #    and bypassed when remote-only CN models carry tools because Trae CN v5
+        #    solo_agent_remote restricts allowed_tool_names to ['ToolSearch'] only).
+        _agent_only_tools_via_v3 = (
+            bool(payload.get("tools"))
+            and not trae_v5_client.v5_strict()
+            and trae_v5_client.resolve_v5_agent_type(
+                model_key, remote_agent_models=SOLO_AGENT_ONLY
+            ) == "solo_agent_remote"
+        )
+        if _agent_only_tools_via_v3:
+            log("solo: routing remote-only model '%s' with tools directly to v3/create_agent_task "
+                "(avoids v5 ToolSearch-only runtime)" % (model_key,), level="INFO", tag="chat")
+        elif not trae_v5_client.is_v5_cooled_down():
             try:
                 return trae_v5_client.open_v5_chat(
                     account,

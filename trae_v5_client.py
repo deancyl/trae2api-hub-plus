@@ -290,6 +290,87 @@ def restore_tool_name(name, full_to_orig):
     return raw.removeprefix(V5_MCP_PREFIX) if raw.startswith(V5_MCP_PREFIX) else raw
 
 
+_DEFERRED_TOOL_LOADER_NAMES = frozenset(("ToolSearch", "DeferExecuteTool"))
+
+
+def _unwrap_run_mcp_tool_call(mapped_name, norm_args, full_to_orig):
+    """Unwrap Trae CN's `run_mcp` envelope into (orig_tool_name, json_args_str).
+
+    Some solo_agent_remote models (e.g. deepseek-v4.1-flash-1214, qwen3.8-flash)
+    emit tool_name='run_mcp' with {"server_name":"codex","tool_name":"...","args":{...}}
+    on /api/agent/v3/create_agent_task instead of direct mcp_codex_* names.
+    Returns None when the call is not a valid envelope targeting a declared tool.
+    """
+    raw_name = str(mapped_name or "").strip()
+    if raw_name != "run_mcp" or not isinstance(full_to_orig, dict) or not full_to_orig:
+        return None
+    if "run_mcp" in full_to_orig or "run_mcp" in full_to_orig.values():
+        return None
+    env = parse_tool_args_dict(norm_args)
+    if not isinstance(env, dict):
+        return None
+    inner_name = str(env.get("tool_name") or "").strip()
+    if not inner_name:
+        return None
+    server_name = str(env.get("server_name") or "").strip()
+    known_inner = (
+        inner_name in full_to_orig
+        or (V5_MCP_PREFIX + inner_name) in full_to_orig
+    )
+    if server_name and server_name != V5_MCP_SERVER_NAME and not known_inner:
+        return None
+    orig_name = restore_tool_name(inner_name, full_to_orig)
+    if not known_inner and orig_name not in full_to_orig.values():
+        return None
+    if "args" in env:
+        inner_args = env.get("args")
+    elif "arguments" in env:
+        inner_args = env.get("arguments")
+    else:
+        inner_args = None
+    if inner_args is None:
+        return orig_name, "{}"
+    if isinstance(inner_args, dict):
+        return orig_name, json.dumps(inner_args, ensure_ascii=False)
+    if isinstance(inner_args, str):
+        try:
+            return orig_name, _normalize_tool_args(inner_args, "")
+        except ValueError:
+            return None
+    return None
+
+
+def _slot_is_declared_or_run_mcp(slot, full_to_orig):
+    """Return True if a streamed tool slot targets a declared caller tool (directly or via run_mcp)."""
+    if not isinstance(full_to_orig, dict) or not full_to_orig:
+        return True
+    mapped = str(slot.get("mapped_name") or "").strip()
+    name = str(slot.get("name") or "").strip()
+    if mapped in full_to_orig or name in full_to_orig.values():
+        return True
+    if mapped == "run_mcp":
+        try:
+            norm = _normalize_tool_args(slot.get("args"), slot.get("last_chunk"))
+        except ValueError:
+            return False
+        return _unwrap_run_mcp_tool_call(mapped, norm, full_to_orig) is not None
+    return False
+
+
+def _only_deferred_tool_loaders(tool_slots, full_to_orig):
+    """Return True if every streamed slot is an undeclared ToolSearch/DeferExecuteTool loader."""
+    if not tool_slots or not isinstance(full_to_orig, dict) or not full_to_orig:
+        return False
+    for slot in tool_slots.values():
+        mapped = str(slot.get("mapped_name") or "").strip()
+        name = str(slot.get("name") or "").strip()
+        if mapped in full_to_orig or name in full_to_orig.values():
+            return False
+        if mapped not in _DEFERRED_TOOL_LOADER_NAMES and name not in _DEFERRED_TOOL_LOADER_NAMES:
+            return False
+    return True
+
+
 def _split_system_and_turns(messages):
     """Separate system/developer prompts from conversation turns."""
     sys_parts = []
@@ -1574,6 +1655,8 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
 
     cur_event = ""
     seen_events = []
+    allowed_tool_names = None
+    allowed_deferred_tool_names = None
     last_queue_pos = None
     last_queue_ts = 0.0
     for raw_line in v5_resp:
@@ -1596,6 +1679,15 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         if not isinstance(obj, dict):
             continue
         _note_seen_event(seen_events, cur_event)
+
+        if cur_event == "metadata":
+            atn = obj.get("allowed_tool_names")
+            if isinstance(atn, list):
+                allowed_tool_names = [str(x) for x in atn if x is not None]
+            adtn = obj.get("allowed_deferred_tool_names")
+            if isinstance(adtn, list):
+                allowed_deferred_tool_names = [str(x) for x in adtn if x is not None]
+            continue
 
         if cur_event == "context_config":
             cid = str(obj.get("context_id") or "").strip()
@@ -1695,6 +1787,24 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 finish_reason = fr
             break
 
+    # Fail fast if upstream metadata confirms zero declared MCP tools were mounted
+    # and the model only invoked a cloud-side deferred loader (ToolSearch/DeferExecuteTool).
+    only_loaders = _only_deferred_tool_loaders(tool_slots, full_to_orig)
+    if only_loaders and allowed_tool_names is not None:
+        exposed = set(allowed_tool_names) | set(allowed_deferred_tool_names or ())
+        if not (exposed & (set(full_to_orig.keys()) | set(full_to_orig.values()))):
+            if state is not None and store is not None:
+                store.invalidate(state)
+            loader_names = ",".join(sorted({
+                str(s.get("mapped_name") or s.get("name") or "ToolSearch")
+                for s in tool_slots.values()
+            }))
+            raise upstream_error_cls(
+                502,
+                "v5/generate only exposed %s without MCP tools (allowed=%s; deferred=%s)"
+                % (loader_names, allowed_tool_names, allowed_deferred_tool_names or []),
+            )
+
     # If model only called Trae-internal tools (e.g. ExperienceRecall) not in Codex's tool list,
     # transparently auto-continue up to 2 hops without leaking unknown tool names to Codex.
     if (
@@ -1707,8 +1817,7 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
         and getattr(v5_resp, "_internal_hops", 0) < 2
     ):
         all_internal = all(
-            (slot.get("mapped_name") or "") not in full_to_orig
-            and (slot.get("name") or "") not in full_to_orig.values()
+            not _slot_is_declared_or_run_mcp(slot, full_to_orig)
             for slot in tool_slots.values()
         )
         if all_internal:
@@ -1736,6 +1845,18 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 cont_resp.close()
             return
 
+    if only_loaders:
+        if state is not None and store is not None:
+            store.invalidate(state)
+        loader_names = ",".join(sorted({
+            str(s.get("mapped_name") or s.get("name") or "ToolSearch")
+            for s in tool_slots.values()
+        }))
+        raise upstream_error_cls(
+            502,
+            "v5/generate did not expose MCP tools (stuck on %s)" % loader_names,
+        )
+
     finish_is_length = finish_reason in ("length", "max_tokens")
     if not tool_slots and not has_text and not (has_reasoning and finish_is_length):
         if state is not None and store is not None:
@@ -1762,6 +1883,9 @@ def iter_v5_deltas(v5_resp, terminal_checker=None, status_mapper=None,
                 norm_args = _normalize_tool_args(slot["args"], slot["last_chunk"])
             except ValueError as exc:
                 raise invalid_args_cls() from exc
+            unwrapped = _unwrap_run_mcp_tool_call(slot["mapped_name"], norm_args, full_to_orig)
+            if unwrapped is not None:
+                tc_name, norm_args = unwrapped
             calls.append({
                 "index": idx,
                 "id": tc_id,
@@ -2326,6 +2450,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 finish_reason = fr
             break
 
+    only_loaders = _only_deferred_tool_loaders(tool_slots, full_to_orig)
     # If model only called Trae-internal tools (e.g. ExperienceRecall) not in Codex's tool list,
     # transparently auto-continue up to 2 hops without leaking unknown tool names to Codex.
     if (
@@ -2336,8 +2461,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         and getattr(v3_resp, "_internal_hops", 0) < 2
     ):
         all_internal = all(
-            (slot.get("mapped_name") or "") not in full_to_orig
-            and (slot.get("name") or "") not in full_to_orig.values()
+            not _slot_is_declared_or_run_mcp(slot, full_to_orig)
             for slot in tool_slots.values()
         )
         if all_internal:
@@ -2366,6 +2490,20 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 cont_resp.close()
             return
 
+    if only_loaders:
+        if state is not None:
+            _invalidate_v3_session_group(state.key)
+            if store is not None:
+                store.invalidate(state)
+        loader_names = ",".join(sorted({
+            str(s.get("mapped_name") or s.get("name") or "ToolSearch")
+            for s in tool_slots.values()
+        }))
+        raise upstream_error_cls(
+            502,
+            "v3/create_agent_task did not expose MCP tools (stuck on %s)" % loader_names,
+        )
+
     finish_is_length = finish_reason in ("length", "max_tokens")
     if not tool_slots and not has_text and not (has_reasoning and finish_is_length):
         if state is not None:
@@ -2393,6 +2531,9 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 norm_args = _normalize_tool_args(slot["args"], slot["last_chunk"])
             except ValueError as exc:
                 raise invalid_args_cls() from exc
+            unwrapped = _unwrap_run_mcp_tool_call(slot["mapped_name"], norm_args, full_to_orig)
+            if unwrapped is not None:
+                tc_name, norm_args = unwrapped
             calls.append({
                 "index": idx,
                 "id": slot["id"],

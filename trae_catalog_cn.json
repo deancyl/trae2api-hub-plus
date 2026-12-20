@@ -1,12 +1,12 @@
 {
  "schema": 1,
  "realm": "cn",
- "generated_at": 1797697609,
+ "generated_at": 1797765458,
  "source": {
   "kind": "client-state-vscdb",
   "client": "Trae CN（国内版）",
   "db": "%APPDATA%/Trae CN/User/globalStorage/state.vscdb",
-  "db_mtime": "2026-12-20T00:23:44",
+  "db_mtime": "2026-12-20T19:17:18",
   "key": "<key:45>",
   "groups": {
    "solo_agent": 24,
@@ -326,10 +326,10 @@
      "subKey": "off_peak_discount",
      "data": {
       "current": {
-       "discount_type": "off_peak",
+       "discount_type": "none",
        "before_consumption_rate": 0.72,
-       "consumption_rate": 0.36,
-       "discount": 50
+       "consumption_rate": 0.72,
+       "discount": 100
       },
       "off_peak": {
        "before_consumption_rate": 0.72,
@@ -369,7 +369,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.36
+      "rate": 0.72
      }
     },
     "reasoning": {
@@ -417,7 +417,7 @@
     ],
     "default_level": "high"
    },
-   "consumption_rate": 0.36,
+   "consumption_rate": 0.72,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -3107,7 +3107,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.1
+      "rate": 0.2
      }
     },
     "reasoning": {
@@ -3135,7 +3135,7 @@
     "options": [],
     "default_level": null
    },
-   "consumption_rate": 0.1,
+   "consumption_rate": 0.2,
    "price": null,
    "enabled": true,
    "aliases": [
@@ -3206,7 +3206,7 @@
     "consumption_rate": {
      "enable": true,
      "data": {
-      "rate": 0.36
+      "rate": 0.72
      }
     },
     "reasoning": {
@@ -3234,7 +3234,7 @@
     "options": [],
     "default_level": null
    },
-   "consumption_rate": 0.36,
+   "consumption_rate": 0.72,
    "price": null,
    "enabled": true,
    "aliases": [

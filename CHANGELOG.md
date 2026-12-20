@@ -1,3 +1,29 @@
+## [1.14.10] - 2026-12-20
+
+### 修复：解决 `DeepSeek-V4.1-Flash-1214` / `Qwen3.8-Flash` 等模型在 Codex 下“工具调用不可用”死循环
+
+**白话总结**：
+以前在 Codex 里切到 `DeepSeek-V4.1-Flash-1214` 等新模型时，模型会反复卡在调用 `ToolSearch`，最后提示“工具调用不可用”（`unsupported call: ToolSearch`），完全没法跑命令或改文件。这次查实是 Trae CN 上游把这类仅在 `solo_agent_remote` 分组的模型在 `v5` 接口里关进了只能看 `ToolSearch` 的沙箱；而官方的 `v3` 接口其实能正常调工具，只是它把工具调用包了一层叫 `run_mcp` 的“信封”，旧版网关不认识就给当成内部工具吞掉了。现在网关会直接把这类带工具的请求切到 `v3`，拆开 `run_mcp` 信封还原给 Codex，同时把死循环的 `ToolSearch` 挡在网关外面不再漏到客户端。
+
+**技术细节**：
+1. **`SOLO_AGENT_ONLY` 带工具请求直连 `v3/create_agent_task`（`trae_proxy.py`）**：
+   - 实测 Trae CN `v5/generate` 的 `solo_agent_remote` 运行时固定返回 `metadata: {"allowed_tool_names":["ToolSearch"],"allowed_deferred_tool_names":[]}`，无论是否传 `defer_loading: false`、`TOOL_ROUTING.md` 或自定义 `custom_tools` 均无法挂载外部 MCP 工具；而 `deepseek-v4.1-flash-1214` 在 `solo_agent_lite` 上直接返回 HTTP 500 `V5 request failed`（`v3` 返 `config item is empty`）。
+   - 在 `_open_solo_upstream()` 中，当请求携带 `tools`、未开启 `TRAE_V5_STRICT=1` 且 `resolve_v5_agent_type(model_key, remote_agent_models=SOLO_AGENT_ONLY) == "solo_agent_remote"` 时，直接绕开 `v5/generate` 走 `/api/agent/v3/create_agent_task`。
+2. **解包 `v3` / `v5` 的 `run_mcp` 工具调用信封（`trae_v5_client.py`）**：
+   - `deepseek-v4.1-flash-1214` 与 `qwen3.8-flash` 在 `v3/create_agent_task`（`solo_agent_remote`）上会输出 `tool_name="run_mcp"`、`arguments={"server_name":"codex","tool_name":"exec_command","args":{"cmd":"..."}}`。
+   - 新增 `_unwrap_run_mcp_tool_call()`：安全解包为已声明的原始工具名与 JSON 参数字符串（兼容 `mcp_codex_` 前缀、`args`/`arguments` 的 `dict` 或 JSON `str`、缺失参数兜底 `{}`；若调用方自身声明了同名 `run_mcp` 工具或指向未声明的外部 server 则原样保留不解包）。
+   - 新增 `_slot_is_declared_or_run_mcp()`，防止 `iter_v5_deltas()` / `iter_v3_agent_deltas()` 把合法 `run_mcp` 调用误判为 Trae 内部工具而触发续跳丢弃。
+3. **`ToolSearch` / `DeferExecuteTool` 失败快断与防泄漏屏障（`trae_v5_client.py`）**：
+   - 新增 `_only_deferred_tool_loaders()`；在 `iter_v5_deltas()` 中解析 SSE `metadata` 事件的 `allowed_tool_names` 与 `allowed_deferred_tool_names`。
+   - 若上游确认未挂载任何调用方声明的 MCP 工具且模型仅调用 `ToolSearch` / `DeferExecuteTool`，立即清理会话并抛 HTTP `502`（避免浪费内部续跳次数与额度）；若内部续跳（`_internal_hops >= 2`）耗尽后仍仅剩此类加载器，同样 fail-closed 抛 HTTP `502`，严禁透传至 Codex 触发 `unsupported call: ToolSearch`。
+4. **同步 CN 模型目录费率快照（`trae_catalog_cn.json`）**：
+   - 随本机 `state.vscdb`（`2026-12-20T19:17:18`）自动同步最新费率（`DeepSeek-V4-Pro-Official` 错峰折扣结束 `0.36x -> 0.72x`，`DeepSeek-V4-Flash` `0.1x -> 0.2x`，`DeepSeek-V4-Pro` `0.36x -> 0.72x`）。
+
+**验证**：
+- 新增 5 条回归单测（`test_v5_client.py`）：覆盖 `run_mcp` 解包与边界条件、`ToolSearch` metadata 快断与耗尽防泄漏、`SOLO_AGENT_ONLY` 带工具直连 `v3/create_agent_task`；
+- 端到端 `/v1/responses` 实测：`DeepSeek-V4.1-Flash-1214`（Turn 1 调 `exec_command` + Turn 2 回传结果总结）、`Qwen3.8-Flash`、`MiniMax-M4` 全部通过；
+- `test_v5_client` + `test_issue_solo_groups` + `test_model_refresh` + `test_http_body_parsing`（163/163 PASS）+ `scripts/check_clean_checkout.py` 通过。
+
 ## [1.14.9] - 2026-12-20
 
 ### 更新：对齐 Trae CN Desktop 3.4.38 客户端指纹默认值 + 刷新 CN 模型目录快照
