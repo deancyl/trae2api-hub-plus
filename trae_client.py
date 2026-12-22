@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import sys
 import threading
 import time
@@ -63,6 +64,8 @@ __all__ = [
     "p256_sign", "p256_verify", "fetch_activity", "generate_temp_token",
     "classify_error", "_as_mapping", "refresh_backoff_remaining",
     "reset_refresh_backoff", "is_enterprise_account", "ensure_personal_account",
+    "DEFAULT_CN_IDE_VERSION", "IDE_VERSION_CODE",
+    "cn_product_json_candidates", "cn_product_json_path", "refresh_cn_client_meta",
 ]
 
 # ---------------------------------------------------------------------------
@@ -70,45 +73,147 @@ __all__ = [
 # ---------------------------------------------------------------------------
 APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 PLUGIN_CHANNEL = "icube-ai"
-IDE_VERSION_CODE = "20260212"
+DEFAULT_CN_IDE_VERSION = "3.4.38"
+IDE_VERSION_CODE = "20261216"
 CLIENT_ID = "ono9krqynydwx5"
 CLIENT_SECRET = "-"
 
+_CN_META_LOCK = threading.Lock()
+_CN_LAST_PROD = {"ide_version": "", "version_code": "", "path": ""}
+_CN_META_STATE = None
+
+
+def cn_product_json_candidates(install_dir=None):
+    """Return deduplicated candidate paths for installed Trae CN product.json."""
+    candidates = []
+    if install_dir:
+        candidates.append(os.path.join(str(install_dir), "resources", "app", "product.json"))
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    if local_app:
+        candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
+    for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
+        if pf:
+            candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
+    seen = set()
+    out = []
+    for path in candidates:
+        norm = os.path.normcase(os.path.normpath(path))
+        if norm not in seen:
+            seen.add(norm)
+            out.append(path)
+    return out
+
+
+def cn_product_json_path(install_dir=None):
+    """Return the first existing Trae CN product.json path, or empty string."""
+    for path in cn_product_json_candidates(install_dir=install_dir):
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _read_cn_product_json(path):
+    """Read (ide_version, version_code) from product.json; returns None on failure."""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            prod = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(prod, dict):
+        return None
+    ver = str(prod.get("appVersion") or "").strip()
+    code = ""
+    raw_date = prod.get("date")
+    if raw_date is not None:
+        digits = "".join(ch for ch in str(raw_date).strip()[:10] if ch.isdigit())
+        if len(digits) == 8:
+            code = digits
+    return (ver, code)
+
+
+def refresh_cn_client_meta(force=False, product_path=None):
+    """Thread-safe zero-network hot reload of Trae CN version/UA from product.json.
+
+    Precedence: env vars (TRAE_CN_IDE_VERSION / TRAE_CN_VERSION_CODE /
+    TRAE_CN_USER_AGENT) > product.json > fallback constants.
+    """
+    global _CN_META_STATE
+    env_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
+    env_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
+    env_ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
+    env_sig = (env_ver, env_code, env_ua)
+
+    resolved_path = str(product_path) if product_path is not None else cn_product_json_path()
+    try:
+        st = os.stat(resolved_path) if resolved_path else None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            file_sig = (resolved_path, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+        else:
+            file_sig = (resolved_path, None, None)
+    except OSError:
+        file_sig = (resolved_path, None, None)
+
+    with _CN_META_LOCK:
+        if (not force and _CN_META_STATE is not None
+                and _CN_META_STATE["sig"] == file_sig
+                and _CN_META_STATE["env_sig"] == env_sig):
+            out = dict(_CN_META_STATE["meta"])
+            out["changed"] = False
+            return out
+
+        need_read = (
+            file_sig[1] is not None
+            and (force or _CN_META_STATE is None or _CN_META_STATE["sig"] != file_sig)
+        )
+        if need_read:
+            parsed = _read_cn_product_json(resolved_path)
+            if parsed is not None:
+                p_ver, p_code = parsed
+                if p_ver or p_code:
+                    _CN_LAST_PROD["ide_version"] = p_ver
+                    _CN_LAST_PROD["version_code"] = p_code
+                    _CN_LAST_PROD["path"] = resolved_path
+
+        prod_ver = _CN_LAST_PROD["ide_version"]
+        prod_code = _CN_LAST_PROD["version_code"]
+        prod_path = _CN_LAST_PROD["path"]
+
+        ide_ver = env_ver or prod_ver or DEFAULT_CN_IDE_VERSION
+        ver_code = env_code or prod_code or IDE_VERSION_CODE
+        ua = env_ua or ("Trae CN/%s" % ide_ver)
+
+        if env_ver or env_code or env_ua:
+            source = "env"
+        elif prod_ver or prod_code:
+            source = "product.json"
+        else:
+            source = "fallback"
+
+        prev_meta = _CN_META_STATE["meta"] if _CN_META_STATE is not None else None
+        prev_eff = (
+            (prev_meta["ide_version"], prev_meta["version_code"], prev_meta["ua"])
+            if prev_meta is not None else None
+        )
+        curr_eff = (ide_ver, ver_code, ua)
+        changed = prev_eff is not None and curr_eff != prev_eff
+
+        meta = {
+            "changed": changed,
+            "ide_version": ide_ver,
+            "version_code": ver_code,
+            "ua": ua,
+            "path": prod_path or (resolved_path if file_sig[1] is not None else ""),
+            "source": source,
+        }
+        _CN_META_STATE = {"sig": file_sig, "env_sig": env_sig, "meta": dict(meta)}
+        if "REALMS" in globals() and isinstance(REALMS.get("cn"), dict):
+            REALMS["cn"].update({"ua": ua, "version_code": ver_code})
+        return dict(meta)
+
+
 def _detect_cn_client_meta():
-    """Detect installed Trae CN version & build date (env override -> product.json -> fallback)."""
-    ide_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
-    ver_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
-    ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
-    if not (ide_ver and ver_code):
-        candidates = []
-        local_app = os.environ.get("LOCALAPPDATA") or ""
-        if local_app:
-            candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
-        for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
-            if pf:
-                candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
-        for path in candidates:
-            if os.path.isfile(path):
-                try:
-                    with open(path, "r", encoding="utf-8-sig") as f:
-                        prod = json.load(f)
-                    if not ide_ver and prod.get("appVersion"):
-                        ide_ver = str(prod["appVersion"]).strip()
-                    if not ver_code and prod.get("date"):
-                        digits = "".join(ch for ch in str(prod["date"])[:10] if ch.isdigit())
-                        if len(digits) == 8:
-                            ver_code = digits
-                    if ide_ver:
-                        break
-                except Exception:
-                    pass
-    ide_ver = ide_ver or "3.4.38"
-    ver_code = ver_code or IDE_VERSION_CODE
-    ua = ua or ("Trae CN/%s" % ide_ver)
-    return {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
-
-
-_CN_META = _detect_cn_client_meta()
+    """Backward-compatible helper delegating to refresh_cn_client_meta()."""
+    return refresh_cn_client_meta(force=True)
 
 REALMS = {
     "cn": {
@@ -125,8 +230,8 @@ REALMS = {
         # 每日签到/活动（/trae/api/v2/ug/*）只在 api.trae.cn 上注册；
         # api.trae.com.cn 打过去是 404（Lead 实测 2026-10-19）。
         "ug": "https://api.trae.cn",
-        "ua": _CN_META["ua"],
-        "version_code": _CN_META["version_code"],
+        "ua": "Trae CN/%s" % DEFAULT_CN_IDE_VERSION,
+        "version_code": IDE_VERSION_CODE,
         "region": "CN",
         "ai_region": "CN",
         "model_list_supported": True,
@@ -154,6 +259,8 @@ REALMS = {
         "model_list_supported": False,
     },
 }
+
+_CN_META = refresh_cn_client_meta(force=True)
 
 PATH_CHAT = "/api/ide/v1/llm_raw_chat"
 PATH_MODEL_LIST = "/api/ide/v1/model_list"

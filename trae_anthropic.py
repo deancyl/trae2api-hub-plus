@@ -368,6 +368,14 @@ def validate_request(payload):
 # ---------------------------------------------------------------------------
 # 用量与出站（设计文档 §3.2 / §4.1 / §4.3）
 # ---------------------------------------------------------------------------
+CACHE_READ_KEYS = (
+    "cache_read_input_tokens",
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_input_tokens_total",
+)
+
+
 def chat_usage_to_anthropic(usage):
     """chat usage -> Anthropic usage（§4.1）。
 
@@ -386,8 +394,18 @@ def chat_usage_to_anthropic(usage):
         except (TypeError, ValueError):
             return 0
     prompt = max(0, _int(u.get("prompt_tokens")))
-    cached = _int(u.get("prompt_cache_hit_tokens")) or _int(
-        details.get("cached_tokens")) or _int(pdet.get("cached_tokens"))
+    cached = 0
+    for src in (u, pdet):
+        for key in CACHE_READ_KEYS:
+            raw = src.get(key)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val >= 0 and val > cached:
+                cached = val
     cached = max(0, min(cached, prompt))
     return {
         "input_tokens": max(0, prompt - cached),

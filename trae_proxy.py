@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.14.11"
+VERSION = "1.15.0"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -572,13 +572,19 @@ def probe_existing_gateway(host, port, timeout=2):
 # traeapi.us（US 账号）/ trae.ai（默认与 SG）。区域只决定「打哪台机器 +
 # 带什么 UA」，鉴权头结构两区同构。
 # ---------------------------------------------------------------------------
+_CN_INIT_META = (
+    _trae_client.REALMS["cn"]
+    if (_trae_client is not None and isinstance(getattr(_trae_client, "REALMS", None), dict))
+    else {}
+)
+_DEFAULT_VERSION_CODE = str(getattr(_trae_client, "IDE_VERSION_CODE", "20261216") or "20261216")
 TRAE_REALMS = {
     "cn": {
         "core": "https://trae-api-cn.mchost.guru",
         "core_fallbacks": (),
         "account": "https://api.trae.com.cn",
-        "ua": "Trae CN/3.4.3",
-        "version_code": "20260212",
+        "ua": str(_CN_INIT_META.get("ua") or "Trae CN/3.4.38"),
+        "version_code": str(_CN_INIT_META.get("version_code") or _DEFAULT_VERSION_CODE),
         "region": "CN",
         "ai_region": "CN",
     },
@@ -588,7 +594,7 @@ TRAE_REALMS = {
                            "https://coresg-normal.trae.ai"),
         "account": "https://grow-normal.trae.ai",
         "ua": "Trae/3.6.2",
-        "version_code": "20260212",
+        "version_code": _DEFAULT_VERSION_CODE,
         "region": "US",
         "ai_region": "US",
     },
@@ -1326,6 +1332,52 @@ def _usage_present(usage):
                ("prompt_tokens", "completion_tokens", "total_tokens"))
 
 
+CACHE_READ_KEYS = (
+    "cache_read_input_tokens",
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_input_tokens_total",
+)
+
+
+def _extract_cache_read_tokens(usage):
+    """Unified prompt cache-read token extraction matching trae_v5_client."""
+    if not isinstance(usage, dict):
+        return 0, False
+    pdet = usage.get("prompt_tokens_details")
+    pdet = pdet if isinstance(pdet, dict) else {}
+    cached, reported = 0, False
+    for source in (usage, pdet):
+        for key in CACHE_READ_KEYS:
+            raw = source.get(key)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val < 0:
+                continue
+            cached = val if not reported else max(cached, val)
+            reported = True
+    return cached, reported
+
+
+def _detect_response_engine(resp, solo=False):
+    """Infer upstream engine label for protocol-drift attribution."""
+    if resp is None:
+        return ""
+    explicit = getattr(resp, "_trae_engine", None)
+    if explicit:
+        return str(explicit)
+    cls_name = type(resp).__name__
+    if cls_name == "V5StreamResponse":
+        return "v5"
+    if cls_name == "V3AgentStreamResponse":
+        return "v3"
+    return "solo" if solo else "raw"
+
+
 def usage_fields(usage):
     """归一上游 usage -> (fields, meta)。
 
@@ -1342,19 +1394,8 @@ def usage_fields(usage):
                     "usage_source": "missing"}
     details = usage.get("completion_tokens_details")
     details = details if isinstance(details, dict) else {}
-    prompt_details = usage.get("prompt_tokens_details")
-    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
-    # cache 字段「有没有报」与「报了多少」必须分开：只取有键且非 None 的。
-    cached, cached_reported = 0, False
-    for source in (usage, details, prompt_details):
-        for key in ("prompt_cache_hit_tokens", "cache_read_input_tokens",
-                    "cached_tokens"):
-            if key in source and source.get(key) is not None:
-                cached = _usage_int(source.get(key))
-                cached_reported = True
-                break
-        if cached_reported:
-            break
+    # cache 字段「有没有报」与「报了多少」必须分开：只取顶层与 prompt_tokens_details。
+    cached, cached_reported = _extract_cache_read_tokens(usage)
     fields = {
         "prompt_tokens": _usage_int(usage.get("prompt_tokens")),
         "completion_tokens": _usage_int(usage.get("completion_tokens")),
@@ -1471,7 +1512,8 @@ def pool_account(pool, uid):
 def record_usage(model, usage, stream=None, elapsed_ms=None, ttft_ms=None,
                  gen_ms=None, fp=None, account=None, effort=None,
                  effort_requested=None, key_id=None, realm_reason=None,
-                 request_id=None, provider=None, realm=None):
+                 request_id=None, provider=None, realm=None, engine=None,
+                 status=None):
     """Accumulate stats, append a JSONL row, and persist the summary.
 
     P1-3（推理档位审计 + key 归属）：后三个参数都是**可选**的，旧调用路径不传
@@ -1507,18 +1549,20 @@ def record_usage(model, usage, stream=None, elapsed_ms=None, ttft_ms=None,
         "ttft_ms": ttft_ms,
         "gen_ms": gen_ms,
     }
-    # 参考花费：OpenRouter 公开价（USD/1M tokens）按本次 token 估算。
+    # 参考花费：人民币 CNY 主口径（官方覆盖价优先，否则 OpenRouter 公开价 × 参考汇率）。
     # 未定价模型 cost=0、priced=False，看板显示「未定价」，绝不猜。
     try:
         import trae_pricing
-        _cost = trae_pricing.compute_row(dict(row, **fields))
+        _cost = trae_pricing.compute_row(dict(row, **fields), usage_dir=USAGE_DIR)
         fields["cost_usd"] = _cost.get("usd") or 0.0
         fields["cost_cny"] = _cost.get("cny") or 0.0
         row["priced"] = bool(_cost.get("priced"))
         row["price_or_id"] = _cost.get("or_id") or ""
         if _cost.get("band") is not None:
             row["price_band"] = _cost.get("band")
-    except Exception:
+    except Exception as exc:
+        log("pricing compute failed model=%s: %s" % (model, exc),
+            level="WARN", tag="usage")
         fields["cost_usd"] = 0.0
         fields["cost_cny"] = 0.0
         row["priced"] = False
@@ -1563,6 +1607,10 @@ def record_usage(model, usage, stream=None, elapsed_ms=None, ttft_ms=None,
         row["realm"] = CURRENT_REALM
     if provider:
         row["provider"] = str(provider)
+    if engine is not None:
+        row["engine"] = str(engine)
+    if status is not None:
+        row["status"] = int(status)
     if realm in ("cn", "intl"):
         row["realm"] = realm
     # 缺失行 fields 可能为空 dict：一律 .get，避免 KeyError 把记账打断。
@@ -1928,11 +1976,42 @@ def usage_snapshot(realm=None, ttl=10):
     return data
 
 
+def _row_cost_readonly(row, ctx=None):
+    """只读重算回退：返回 (cost_usd, cost_cny, priced, recomputed)。绝不改写 usage.jsonl。"""
+    if row.get("priced") is True:
+        try:
+            return (float(row.get("cost_usd") or 0.0),
+                    float(row.get("cost_cny") or 0.0),
+                    True, False)
+        except (TypeError, ValueError):
+            return (0.0, 0.0, False, False)
+    if row.get("error") or row.get("usage_missing"):
+        return (0.0, 0.0, False, False)
+    has_tokens = bool(
+        (row.get("prompt_tokens") or 0)
+        or (row.get("completion_tokens") or 0)
+        or (row.get("total_tokens") or 0)
+    )
+    if not has_tokens:
+        return (0.0, 0.0, False, False)
+    try:
+        est = trae_pricing.compute_row(row, usage_dir=USAGE_DIR, _ctx=ctx)
+    except Exception:
+        return (0.0, 0.0, False, False)
+    if est.get("priced"):
+        return (float(est.get("usd") or 0.0),
+                float(est.get("cny") or 0.0),
+                True, True)
+    return (0.0, 0.0, False, False)
+
+
 def _usage_snapshot_uncached(realm=None):
     r = realm or CURRENT_REALM
     rep = POOL.representative(realm=r) if POOL else current_account()
     snap = _empty_stats()
     snap["started"] = _usage.get("started", time.time())
+    price_ctx = trae_pricing.build_context(USAGE_DIR)
+    recomputed_any = False
     try:
         with open(USAGE_LOG, encoding="utf-8") as fh:
             for line in fh:
@@ -1949,8 +2028,15 @@ def _usage_snapshot_uncached(realm=None):
                     snap["errors"] += 1
                 else:
                     snap["requests"] += 1
+                    c_usd, c_cny, _, c_recomp = _row_cost_readonly(row, price_ctx)
+                    if c_recomp:
+                        recomputed_any = True
                     for k in USAGE_FIELDS:
-                        if k in row:
+                        if k == "cost_usd":
+                            snap[k] += c_usd
+                        elif k == "cost_cny":
+                            snap[k] += c_cny
+                        elif k in row:
                             snap[k] += (row[k] or 0)
                     m = row.get("model") or "unknown"
                     per = snap["by_model"].setdefault(
@@ -1958,8 +2044,14 @@ def _usage_snapshot_uncached(realm=None):
                             **{k: 0 for k in USAGE_FIELDS}})
                     per["requests"] += 1
                     for k in USAGE_FIELDS:
-                        if k in row:
+                        if k == "cost_usd":
+                            per[k] += c_usd
+                        elif k == "cost_cny":
+                            per[k] += c_cny
+                        elif k in row:
                             per[k] += (row[k] or 0)
+                    if c_recomp:
+                        per["cost_recomputed"] = True
                     acct_id = row.get("account")
                     if acct_id:
                         per.setdefault("accounts", {})
@@ -1968,6 +2060,8 @@ def _usage_snapshot_uncached(realm=None):
         pass
     except Exception as exc:
         log("usage snapshot read failed: %s" % exc)
+    if recomputed_any:
+        snap["cost_recomputed"] = True
     snap["since"] = time.strftime("%Y-%m-%d %H:%M:%S",
                                   time.localtime(snap.get("started", time.time())))
     snap["log_file"] = USAGE_LOG
@@ -2989,6 +3083,8 @@ def _usage_daily_uncached(days, group, realm, since):
               "cost_usd": 0.0, "cost_cny": 0.0}
     day_cache = {}
     seen = [0]
+    price_ctx = trae_pricing.build_context(USAGE_DIR)
+    recomputed_any = [False]
 
     def fold(row):
         if realm and not row_matches_realm(row, realm):
@@ -3005,16 +3101,21 @@ def _usage_daily_uncached(days, group, realm, since):
         is_err = bool(row.get("error"))
         if is_err:
             item["errors"] += 1
+            c_usd, c_cny = 0.0, 0.0
         else:
             item["requests"] += 1
+            c_usd, c_cny, _, c_recomp = _row_cost_readonly(row, price_ctx)
+            if c_recomp:
+                recomputed_any[0] = True
+                item["cost_recomputed"] = True
         tokens = row.get("total_tokens") or 0
         for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens",
                       "cached_tokens", "total_tokens"):
             item[field] += (row.get(field) or 0)
         credit = row.get("credit") or 0
         item["credit"] += credit
-        item["cost_usd"] += (row.get("cost_usd") or 0.0)
-        item["cost_cny"] += (row.get("cost_cny") or 0.0)
+        item["cost_usd"] += c_usd
+        item["cost_cny"] += c_cny
         gid = _daily_group_id(row, group)
         item["groups"][gid] = item["groups"].get(gid, 0) + tokens
         agg = groups.get(gid)
@@ -3029,8 +3130,8 @@ def _usage_daily_uncached(days, group, realm, since):
         agg["credit"] += credit
         totals["total_tokens"] += tokens
         totals["credit"] += credit
-        totals["cost_usd"] += (row.get("cost_usd") or 0.0)
-        totals["cost_cny"] += (row.get("cost_cny") or 0.0)
+        totals["cost_usd"] += c_usd
+        totals["cost_cny"] += c_cny
         if is_err:
             totals["errors"] += 1
         else:
@@ -3068,8 +3169,10 @@ def _usage_daily_uncached(days, group, realm, since):
     if bad_rows[0]:
         log("daily usage: skipped %d inconsistent rows" % bad_rows[0],
             level="WARN", tag="usage")
+    if recomputed_any[0]:
+        totals["cost_recomputed"] = True
     ordered = sorted(groups.values(), key=lambda g: -(g["total_tokens"] or 0))
-    return {
+    res = {
         "ok": True,
         "realm": realm or "all",
         "days": days,
@@ -3081,6 +3184,9 @@ def _usage_daily_uncached(days, group, realm, since):
         "groups": ordered,
         "totals": totals,
     }
+    if recomputed_any[0]:
+        res["cost_recomputed"] = True
+    return res
 
 
 def compute_usage_analytics(range=None, since=None, until=None):
@@ -3114,6 +3220,7 @@ def compute_usage_analytics(range=None, since=None, until=None):
     win_model = {}      # model id -> stat
     acct_map = {}
     model_map = {}
+    price_ctx = trae_pricing.build_context(USAGE_DIR)
     if os.path.exists(USAGE_LOG):
         try:
             with open(USAGE_LOG, encoding="utf-8") as fh:
@@ -3126,6 +3233,10 @@ def compute_usage_analytics(range=None, since=None, until=None):
                     except Exception:
                         continue
                     is_err = bool(r.get("error"))
+                    if is_err:
+                        c_usd, c_cny, c_priced, c_recomp = 0.0, 0.0, False, False
+                    else:
+                        c_usd, c_cny, c_priced, c_recomp = _row_cost_readonly(r, price_ctx)
                     at = r.get("at", 0)
                     is_today = (at >= today_ts)
                     in_window = _row_in_window(r, lo, hi)
@@ -3151,10 +3262,12 @@ def compute_usage_analytics(range=None, since=None, until=None):
                             if r.get("elapsed_ms"):
                                 stat_obj["elapsed_sum"] += r["elapsed_ms"]
                                 stat_obj["elapsed_n"] += 1
-                            stat_obj["cost_usd"] += (r.get("cost_usd") or 0.0)
-                            stat_obj["cost_cny"] += (r.get("cost_cny") or 0.0)
-                            if r.get("priced"):
+                            stat_obj["cost_usd"] += c_usd
+                            stat_obj["cost_cny"] += c_cny
+                            if c_priced:
                                 stat_obj["priced_rows"] += 1
+                            if c_recomp:
+                                stat_obj["cost_recomputed"] = True
 
                     feed(all_summary, is_err)
                     if is_today:
@@ -3270,6 +3383,8 @@ def compute_usage_analytics(range=None, since=None, until=None):
         "accounts": accts_list,
         "models": models_list,
     }
+    if all_summary.get("cost_recomputed"):
+        result["cost_recomputed"] = True
     if not legacy:
         # 只在实际传了窗口时追加这三个桶；legacy 输出逐字节不变（老面板零影响）。
         # 排序仍沿用 today/all_time（面板可自行按 window 重排），避免改变既有顺序。
@@ -3313,27 +3428,46 @@ def free_model_names(realm=None):
 def gateway_models_for_agents(realm=None):
     """面板「智能体配置」页的模型预填清单（与 /v1/models 同源裁剪）。"""
     try:
-        entries = fetch_models_merged(realm=realm) if realm else             fetch_models_merged()
+        entries = fetch_models_merged(realm=realm) if realm else fetch_models_merged()
     except Exception:
         entries = []
+    normalized = []
+    for e in entries if isinstance(entries, (list, tuple)) else []:
+        if isinstance(e, (tuple, list)) and len(e) >= 2:
+            mid, meta = e[0], e[1]
+            region = e[2] if len(e) >= 3 else (realm or CURRENT_REALM)
+            try:
+                normalized.append(model_entry(mid, meta, realm=region))
+            except Exception:
+                continue
+        elif isinstance(e, dict):
+            normalized.append(e)
+    valid_rows = [e for e in normalized if isinstance(e, dict) and str(e.get("id") or "").strip()]
     out = []
-    for e in entries if isinstance(entries, list) else []:
-        if not isinstance(e, dict):
-            continue
+    for e in dedupe_model_entries(valid_rows):
         mid = str(e.get("id") or "").strip()
         if not mid:
             continue
         item = {"id": mid}
-        try:
-            if e.get("context_length"):
-                item["context_window"] = int(e["context_length"])
-        except (TypeError, ValueError):
-            pass
-        try:
-            if e.get("max_output_tokens"):
-                item["max_output"] = int(e["max_output_tokens"])
-        except (TypeError, ValueError):
-            pass
+        name = e.get("name") or e.get("display_name")
+        if name:
+            item["name"] = str(name)
+        ctx = e.get("context_length") or e.get("context_window")
+        if ctx:
+            try:
+                item["context_window"] = int(ctx)
+            except (TypeError, ValueError):
+                pass
+        max_out = e.get("max_output_tokens") or e.get("max_output")
+        if max_out:
+            try:
+                item["max_output"] = int(max_out)
+            except (TypeError, ValueError):
+                pass
+        for key in ("multimodal", "capabilities", "reasoning_efforts",
+                    "consumption_rate", "modalities"):
+            if e.get(key) is not None:
+                item[key] = e[key]
         out.append(item)
     return {"models": out[:80]}
 
@@ -3749,17 +3883,56 @@ def fetch_model_diagnostics(realm, refresh=False):
 _CATALOG_DISCOVERY_STATUS = {}  # Panel-only fetch summary; no model names or account data.
 
 
+def _load_catalog_drift_summary():
+    """Load sanitized remote catalog drift summary without exposing secrets."""
+    try:
+        import trae_tasks
+        raw = trae_tasks.load_catalog_drift(USAGE_DIR)
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        "realm": str(raw.get("realm") or "cn"),
+        "source": str(raw.get("source") or ""),
+        "fetched_at": raw.get("fetched_at") if isinstance(raw.get("fetched_at"), (int, float)) and not isinstance(raw.get("fetched_at"), bool) else None,
+        "last_attempt_at": raw.get("last_attempt_at") if isinstance(raw.get("last_attempt_at"), (int, float)) and not isinstance(raw.get("last_attempt_at"), bool) else None,
+        "added": list(raw.get("added") or []),
+        "removed": list(raw.get("removed") or []),
+        "rate_changed": [
+            {
+                "key": str(item.get("key") or ""),
+                "display_name": str(item.get("display_name") or item.get("key") or ""),
+                "old": item.get("old"),
+                "new": item.get("new"),
+            }
+            for item in (raw.get("rate_changed") or [])
+            if isinstance(item, dict)
+        ],
+        "remote_count": int(raw.get("remote_count") or 0),
+        "snapshot_count": int(raw.get("snapshot_count") or 0),
+        "error": str(raw.get("error") or "")[:160],
+    }
+
+
 def refresh_model_discovery(realm=None):
     """Compare live panel diagnostics to the local snapshot, without persisting account data."""
     realm = trae_realm(realm or CURRENT_REALM)
     rows, source = fetch_model_diagnostics(realm, refresh=True)
     baseline = {mid for mid, _ in fetch_models(realm)}
     keys = [mid for mid, _ in rows]
+    added = sorted(set(keys) - baseline)
+    removed = sorted(baseline - set(keys))
     result = {"ok": True, "realm": realm, "source": source, "count": len(keys),
-              "added": sorted(set(keys) - baseline), "removed": [],
+              "added": added, "removed": removed,
               "at": time.time(), "models": keys}
     with _lock:
-        _CATALOG_DISCOVERY_STATUS[realm] = {k: result[k] for k in ("source", "at")}
+        _CATALOG_DISCOVERY_STATUS[realm] = {
+            "source": result["source"],
+            "at": result["at"],
+            "added": added,
+            "removed": removed,
+        }
     return result
 
 
@@ -4333,16 +4506,22 @@ def model_entry(mid, meta, realm=None):
     if meta.get("discovered"):
         item["discovered"] = True
         item["discovery_source"] = meta.get("discovery_source") or "dynamic"
-    # ---- 参考价（OpenRouter 公开价；不是 Trae 官方账单）----
+    # ---- 参考价（人民币 CNY 主口径；保留 USD 源价对照；非 Trae 官方账单）----
     try:
         import trae_pricing
-        price = trae_pricing.entry_for(mid)
+        price = (trae_pricing.entry_for(mid, usage_dir=USAGE_DIR)
+                 or trae_pricing.entry_for(display_name, usage_dir=USAGE_DIR))
         if price:
             flat = price.get("flat") or {}
             item["price"] = {
-                "source": "openrouter",
-                "currency": "USD",
+                "source": price.get("source") or "openrouter",
+                "currency": "CNY",
+                "source_currency": price.get("source_currency") or "USD",
+                "usd_cny": price.get("usd_cny"),
                 "unit": 1000000,
+                "input_cache_hit_cny": price.get("input_cache_hit_cny"),
+                "input_cache_miss_cny": price.get("input_cache_miss_cny"),
+                "output_cny": price.get("output_cny"),
                 "input_cache_hit": flat.get("input_cache_hit"),
                 "input_cache_miss": flat.get("input_cache_miss"),
                 "output": flat.get("output"),
@@ -4350,8 +4529,11 @@ def model_entry(mid, meta, realm=None):
                 "exact": price.get("exact", True),
                 "note": price.get("note") or "",
             }
-    except Exception:
-        pass
+            if price.get("bands"):
+                item["price"]["bands"] = price["bands"]
+    except Exception as exc:
+        log("model price lookup failed model=%s: %s" % (mid, exc),
+            level="WARN", tag="pricing")
     return item
 
 
@@ -6622,7 +6804,7 @@ def trae_auth_headers(account, realm, sse=True, extra=None):
     headers = {
         "X-App-Id": TRAE_APP_ID,
         "x-plugin-channel": TRAE_PLUGIN_CHANNEL,
-        "x-ide-version-code": str(cfg.get("version_code") or "20260212"),
+        "x-ide-version-code": str(cfg.get("version_code") or _DEFAULT_VERSION_CODE),
         "x-ide-token": token,
         "Authorization": "Cloud-IDE-JWT " + token,
         "Content-Type": "application/json",
@@ -7100,51 +7282,47 @@ def _solo_body(payload, model, session_key=None):
     return body
 
 
-_TRAE_CN_META_CACHE = None
+_CN_REALM_LOCK = threading.Lock()
 
 
-def _detect_trae_cn_client_meta():
-    """Read installed Trae CN version/build metadata (env override -> product.json -> fallback)."""
-    global _TRAE_CN_META_CACHE
-    if _TRAE_CN_META_CACHE is not None and not any(
-        os.environ.get(k) for k in ("TRAE_CN_IDE_VERSION", "TRAE_CN_VERSION_CODE", "TRAE_CN_USER_AGENT")
-    ):
-        return dict(_TRAE_CN_META_CACHE)
-    ide_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
-    ver_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
-    ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
-    if not (ide_ver and ver_code):
-        candidates = []
-        local_app = os.environ.get("LOCALAPPDATA") or ""
-        if local_app:
-            candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
-        for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
-            if pf:
-                candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
-        for path in candidates:
-            if os.path.isfile(path):
-                try:
-                    with open(path, "r", encoding="utf-8-sig") as f:
-                        prod = json.load(f)
-                    if not ide_ver and prod.get("appVersion"):
-                        ide_ver = str(prod["appVersion"]).strip()
-                    if not ver_code and prod.get("date"):
-                        digits = "".join(ch for ch in str(prod["date"])[:10] if ch.isdigit())
-                        if len(digits) == 8:
-                            ver_code = digits
-                    if ide_ver:
-                        break
-                except Exception:
-                    pass
-    if not ide_ver:
-        ide_ver = "3.4.38"
-    if not ver_code:
-        ver_code = "20261216"
-    if not ua:
-        ua = "Trae CN/%s" % ide_ver
-    meta = {"ide_version": ide_ver, "version_code": ver_code, "ua": ua}
-    if not any(os.environ.get(k) for k in ("TRAE_CN_IDE_VERSION", "TRAE_CN_VERSION_CODE", "TRAE_CN_USER_AGENT")):
-        _TRAE_CN_META_CACHE = dict(meta)
+def _sync_cn_realm_meta(meta):
+    """Mirror refreshed Trae CN client metadata into TRAE_REALMS['cn']."""
+    if not isinstance(meta, dict):
+        return
+    ua = str(meta.get("ua") or "").strip()
+    ver_code = str(meta.get("version_code") or "").strip()
+    updates = {}
+    if ua:
+        updates["ua"] = ua
+    if ver_code:
+        updates["version_code"] = ver_code
+    if updates:
+        TRAE_REALMS["cn"].update(updates)
+
+
+def _detect_trae_cn_client_meta(force=False, product_path=None):
+    """Read installed Trae CN version/build metadata via trae_client hot-reload cache."""
+    if _trae_client is not None and hasattr(_trae_client, "refresh_cn_client_meta"):
+        with _CN_REALM_LOCK:
+            meta = dict(_trae_client.refresh_cn_client_meta(force=force, product_path=product_path))
+            _sync_cn_realm_meta(meta)
+        return meta
+    env_ver = str(os.environ.get("TRAE_CN_IDE_VERSION") or "").strip()
+    env_code = str(os.environ.get("TRAE_CN_VERSION_CODE") or "").strip()
+    env_ua = str(os.environ.get("TRAE_CN_USER_AGENT") or "").strip()
+    ide_ver = env_ver or "3.4.38"
+    ver_code = env_code or _DEFAULT_VERSION_CODE
+    ua = env_ua or ("Trae CN/%s" % ide_ver)
+    meta = {
+        "changed": False,
+        "ide_version": ide_ver,
+        "version_code": ver_code,
+        "ua": ua,
+        "path": "",
+        "source": "env" if (env_ver or env_code or env_ua) else "fallback",
+    }
+    with _CN_REALM_LOCK:
+        _sync_cn_realm_meta(meta)
     return meta
 
 
@@ -8051,7 +8229,8 @@ def trae_solo_chat(account, payload, timeout=180):
     finally:
         resp.close()
     return {"content": "".join(text), "reasoning": "".join(reasoning),
-            "tool_calls": calls, "finish_reason": finish, "usage": usage, "model": model}
+            "tool_calls": calls, "finish_reason": finish, "usage": usage,
+            "model": model, "engine": _detect_response_engine(resp, solo=True)}
 
 
 _ORIG_TRAE_SOLO_CHAT = trae_solo_chat
@@ -9581,7 +9760,8 @@ def should_retry_envelope(exc, emitted_bytes, attempt):
 
 
 def aggregate_with_envelope_retry(resp, payload, session_key, realm, model,
-                                  holder, account, *, opener=None, session_scope=None):
+                                  holder, account, *, opener=None, session_scope=None,
+                                  usage_ctx=None):
     """非流式：流内瞬时错误信封 / 传输抖动 -> 重开上游重新聚合。
 
     仅用于客户端尚未收到任何字节的非流式路径。返回 (chat_obj, account)：
@@ -9608,9 +9788,11 @@ def aggregate_with_envelope_retry(resp, payload, session_key, realm, model,
                        TRANSIENT_MAX_RETRIES + 1), level="WARN", tag="chat")
                 time.sleep(attempt + 1)
                 try:
-                    new_resp, account, _ = opener(
-                        payload, session_key=session_key, target_realm=realm,
-                        session_scope=session_scope)
+                    _open_kw = {"session_key": session_key, "target_realm": realm,
+                                "session_scope": session_scope}
+                    if usage_ctx is not None:
+                        _open_kw["usage_ctx"] = usage_ctx
+                    new_resp, account, _ = opener(payload, **_open_kw)
                 except TerminalProviderError:
                     raise
                 except Exception as reopen_exc:
@@ -9633,9 +9815,11 @@ def aggregate_with_envelope_retry(resp, payload, session_key, realm, model,
                        str(exc)[:120]), level="WARN", tag="chat")
                 time.sleep(attempt + 1)
                 try:
-                    new_resp, account, _ = opener(
-                        payload, session_key=session_key, target_realm=realm,
-                        session_scope=session_scope)
+                    _open_kw = {"session_key": session_key, "target_realm": realm,
+                                "session_scope": session_scope}
+                    if usage_ctx is not None:
+                        _open_kw["usage_ctx"] = usage_ctx
+                    new_resp, account, _ = opener(payload, **_open_kw)
                 except TerminalProviderError:
                     raise
                 except Exception as reopen_exc:
@@ -9864,6 +10048,8 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                         url, data=body_bytes, method="POST",
                         headers=trae_auth_headers(account, realm, sse=True))
                     resp = urllib.request.urlopen(req, timeout=600)
+                if usage_ctx is not None:
+                    usage_ctx["engine"] = _detect_response_engine(resp, solo=bool(solo_model))
                 break
             except urllib.error.HTTPError as exc:
                 try:
@@ -10903,12 +11089,11 @@ def _responses_usage(u):
     if not u:
         return None
     det = u.get("completion_tokens_details") or {}
-    pdet = u.get("prompt_tokens_details") or {}
+    cached, _ = _extract_cache_read_tokens(u)
     return {
         "input_tokens": u.get("prompt_tokens") or 0,
         "input_tokens_details": {
-            "cached_tokens": u.get("prompt_cache_hit_tokens")
-            or det.get("cached_tokens") or pdet.get("cached_tokens") or 0,
+            "cached_tokens": cached,
         },
         "output_tokens": u.get("completion_tokens") or 0,
         "output_tokens_details": {
@@ -12242,7 +12427,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, trae_stats.cached_usage_report("stats",
                 range=req_range, since=req_since, until=req_until))
         if path == "/pricing":
-            return self._json(200, {"prices": trae_pricing.DEFAULT_PRICES, "overrides": {}})
+            req_realm = (query.get("realm") or [""])[0].strip() or None
+            if req_realm:
+                model_names = [mid for mid, _ in fetch_models(realm=req_realm)]
+            else:
+                model_names = [mid for mid, _, _ in fetch_models_merged()]
+            return self._json(200, trae_pricing.summary_for_models(
+                model_names, usage_dir=USAGE_DIR))
         if path == "/usage/remaining":
             return self._json(200, {"ok": True, "days_left": None, "daily_rate": 0, "active_accounts": len(POOL.accounts) if POOL else 0})
         if path == "/accounts/activity":
@@ -12327,6 +12518,23 @@ class Handler(BaseHTTPRequestHandler):
                     force=bool(_u.get("force", [None])[0])))
             except Exception as exc:
                 return self._error(500, "update check failed: %s" % exc)
+        if path == "/diagnostics/drift":
+            if not self._panel_ok():
+                return self._error(401, "panel password required",
+                                   "invalid_request_error")
+            try:
+                win_h = float((query.get("window_hours") or ["24"])[0])
+            except (TypeError, ValueError):
+                win_h = 24.0
+            try:
+                max_r = int((query.get("max_rows") or ["1000"])[0])
+            except (TypeError, ValueError):
+                max_r = 1000
+            report = dict(trae_stats.compute_protocol_drift(
+                usage_dir=USAGE_DIR, window_hours=win_h, max_rows=max_r,
+            ))
+            report["catalog_drift"] = _load_catalog_drift_summary()
+            return self._json(200, report)
         if path == "/diag/vm":
             # 本机虚拟化检测：runtime-info 桥已随账号域重构下线（账号契约由
             # trae_accounts 提供）。这里保留路由，返回结构化「不可用」而不是
@@ -12372,13 +12580,29 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 docs = {realm: dict(_CATALOG_DISCOVERY_STATUS.get(realm, {}))
                         for realm in ("cn", "intl")}
+            drift = _load_catalog_drift_summary()
+            drift_realm = drift.get("realm") or "cn"
             for realm, doc in docs.items():
                 doc["count"] = len(fetch_models(realm))
                 doc.setdefault("source", "snapshot")
+                doc.setdefault("added", [])
+                doc.setdefault("removed", [])
+                doc.setdefault("rate_changed", [])
+                if realm == drift_realm and drift.get("fetched_at"):
+                    if not doc["added"] and drift.get("added"):
+                        doc["added"] = list(drift["added"])
+                    if not doc["removed"] and drift.get("removed"):
+                        doc["removed"] = list(drift["removed"])
+                    if not doc["rate_changed"] and drift.get("rate_changed"):
+                        doc["rate_changed"] = list(drift["rate_changed"])
+                    doc.setdefault("fetched_at", drift["fetched_at"])
+                    if not doc.get("at"):
+                        doc["at"] = drift["fetched_at"]
                 doc["age_seconds"] = int(time.time() - doc["at"]) if doc.get("at") else None
             return self._json(200, {"realms": docs,
                                     "probe": model_health_summary(),
-                                    "job": probe_state()})
+                                    "job": probe_state(),
+                                    "catalog_drift": drift})
         if path == "/models/probe/status":
             if not self._authorized():
                 return
@@ -13265,7 +13489,8 @@ class Handler(BaseHTTPRequestHandler):
                              elapsed_ms=int((time.monotonic()-started)*1000),
                              account=account.uid, key_id=self._key_id_for_usage(),
                              fp=prompt_fingerprint(payload.get("messages")),
-                             request_id=request_id)
+                             request_id=request_id,
+                             engine=_detect_response_engine(upstream, solo=True))
 
             frames = iter_inner_sse(upstream, holder=holder)
             try:
@@ -13379,7 +13604,8 @@ class Handler(BaseHTTPRequestHandler):
                      elapsed_ms=int((time.monotonic()-started)*1000),
                      account=account.uid, key_id=self._key_id_for_usage(),
                      fp=prompt_fingerprint(payload.get("messages")), request_id=request_id,
-                     effort_requested=effort_requested, effort=effort_sent)
+                     effort_requested=effort_requested, effort=effort_sent,
+                     engine=result.get("engine"))
         tool_calls = result.get("tool_calls") or []
         if payload.get("stream"):
             self._sse_begin()
@@ -13486,6 +13712,19 @@ class Handler(BaseHTTPRequestHandler):
             cdp_port = int(os.environ.get("TRAE_CDP_PORT") or "9335")
         except ValueError:
             cdp_port = 9335
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
+        want_stream = bool(payload.get("stream")) if responses_mode else False
+
+        def _rec_cdp(status_code):
+            record_usage(
+                model, None, stream=want_stream,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                key_id=self._key_id_for_usage() if hasattr(self, "key_entry") else "",
+                request_id=request_id, realm="cn", engine="cdp",
+                status=status_code,
+            )
+
         try:
             import trae_cdp_bridge as _cdp_bridge
             data = _cdp_bridge.invoke_trae_bridge(
@@ -13498,6 +13737,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             text = data.get("text") or ""
             if not data.get("ok") or not text:
+                _rec_cdp(502)
                 return self._error(502, "Trae UI agent did not return an answer: " + str(data.get("error") or "")[-500:], "upstream_error")
             if responses_mode:
                 resp_obj = {
@@ -13523,6 +13763,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if payload.get("stream"):
                     self._sse_begin()
+                    stream_status = 200
                     try:
                         seq = 1
                         def _ev(name, obj):
@@ -13534,10 +13775,19 @@ class Handler(BaseHTTPRequestHandler):
                         self._sse_write(_ev("response.created", {"response": {**resp_obj, "status": "in_progress", "output": [], "output_text": ""}}))
                         self._sse_write(_ev("response.output_text.delta", {"delta": text}))
                         self._sse_write(_ev("response.completed", {"response": resp_obj}))
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        self.close_connection = True
+                        stream_status = 499
+                    except Exception:
+                        self.close_connection = True
+                        stream_status = 502
                     finally:
                         self._sse_end()
+                    _rec_cdp(stream_status)
                     return
+                _rec_cdp(200)
                 return self._json(200, resp_obj)
+            _rec_cdp(200)
             return self._json(200, {
                 "id": "chatcmpl-" + uuid.uuid4().hex,
                 "object": "chat.completion",
@@ -13548,8 +13798,10 @@ class Handler(BaseHTTPRequestHandler):
                 "trae_session": data.get("session"),
             })
         except subprocess.TimeoutExpired:
+            _rec_cdp(504)
             return self._error(504, "Trae UI agent timed out", "timeout")
         except Exception as exc:
+            _rec_cdp(502)
             return self._error(502, "Trae UI agent failed: %s" % exc, "upstream_error")
 
     def _handle_accounts(self, path, payload):
@@ -14131,7 +14383,8 @@ class Handler(BaseHTTPRequestHandler):
                                  effort=usage_ctx.get("effort"),
                                  effort_requested=usage_ctx.get("effort_requested"),
                                  key_id=self._key_id_for_usage(),
-                                 realm_reason=usage_ctx.get("realm_reason", ""))
+                                 realm_reason=usage_ctx.get("realm_reason", ""),
+                                 engine=usage_ctx.get("engine"))
                     return
                 except UpstreamStatus as exc:
                     # Anthropic 侧不重开（见 docstring）：直接给终态 error 事件。
@@ -14155,12 +14408,14 @@ class Handler(BaseHTTPRequestHandler):
                              effort=usage_ctx.get("effort"),
                              effort_requested=usage_ctx.get("effort_requested"),
                              key_id=self._key_id_for_usage(),
-                             realm_reason=usage_ctx.get("realm_reason", ""))
+                             realm_reason=usage_ctx.get("realm_reason", ""),
+                             engine=usage_ctx.get("engine"))
                 return
             try:
                 chat_obj, account = aggregate_with_envelope_retry(
                     upstream, chat_req, session_key, req_realm, model,
-                    holder, account, session_scope=self._session_scope())
+                    holder, account, session_scope=self._session_scope(),
+                    usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
                 return self._terminal_provider_error(exc, model, t_start)
             except UpstreamStatus as exc:
@@ -14181,7 +14436,8 @@ class Handler(BaseHTTPRequestHandler):
                          effort=usage_ctx.get("effort"),
                          effort_requested=usage_ctx.get("effort_requested"),
                          key_id=self._key_id_for_usage(),
-                         realm_reason=usage_ctx.get("realm_reason", ""))
+                         realm_reason=usage_ctx.get("realm_reason", ""),
+                         engine=usage_ctx.get("engine"))
             return self._json(200, result)
 
     def _handle_responses(self, payload):
@@ -14355,7 +14611,8 @@ class Handler(BaseHTTPRequestHandler):
                                          effort=usage_ctx.get("effort"),
                                          effort_requested=usage_ctx.get("effort_requested"),
                                          key_id=self._key_id_for_usage(),
-                                         realm_reason=usage_ctx.get("realm_reason", ""))
+                                         realm_reason=usage_ctx.get("realm_reason", ""),
+                                         engine=usage_ctx.get("engine"))
                             return
                         except UpstreamStatus as exc:
                             _handle_envelope_account_cooldown(account, exc, model=model, session_key=session_key)
@@ -14430,13 +14687,15 @@ class Handler(BaseHTTPRequestHandler):
                              effort=usage_ctx.get("effort"),
                              effort_requested=usage_ctx.get("effort_requested"),
                              key_id=self._key_id_for_usage(),
-                             realm_reason=usage_ctx.get("realm_reason", ""))
+                             realm_reason=usage_ctx.get("realm_reason", ""),
+                             engine=usage_ctx.get("engine"))
                 return
             try:
                 chat_obj, account = aggregate_with_envelope_retry(
                     upstream, chat_req, session_key, req_realm, model,
                     holder, account, opener=opener,
-                    session_scope=self._session_scope())
+                    session_scope=self._session_scope(),
+                    usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
                 return self._terminal_provider_error(exc, model, t_start)
             except UpstreamStatus as exc:
@@ -14457,7 +14716,8 @@ class Handler(BaseHTTPRequestHandler):
                          effort=usage_ctx.get("effort"),
                          effort_requested=usage_ctx.get("effort_requested"),
                          key_id=self._key_id_for_usage(),
-                         realm_reason=usage_ctx.get("realm_reason", ""))
+                         realm_reason=usage_ctx.get("realm_reason", ""),
+                         engine=usage_ctx.get("engine"))
             return self._json(200, result)
 
     def do_POST(self):
@@ -14645,7 +14905,7 @@ class Handler(BaseHTTPRequestHandler):
                     if payload.get("fetch_models"):
                         models = trae_agents.fetch_models_from_gateway(
                             base_url, api_key)
-                    elif client_id == "codex":
+                    elif client_id in ("codex", "opencode"):
                         req_r = trae_realm(self._request_realm() or CURRENT_REALM)
                         models = [
                             model_entry(mid, meta, realm=req_r)
@@ -14875,7 +15135,8 @@ class Handler(BaseHTTPRequestHandler):
                                          effort=usage_ctx.get("effort"),
                                          effort_requested=usage_ctx.get("effort_requested"),
                                          key_id=self._key_id_for_usage(),
-                                         realm_reason=usage_ctx.get("realm_reason", ""))
+                                         realm_reason=usage_ctx.get("realm_reason", ""),
+                                         engine=usage_ctx.get("engine"))
                             return
                         except UpstreamStatus as exc:
                             _handle_envelope_account_cooldown(account, exc, model=model, session_key=session_key)
@@ -14947,12 +15208,14 @@ class Handler(BaseHTTPRequestHandler):
                              effort=usage_ctx.get("effort"),
                              effort_requested=usage_ctx.get("effort_requested"),
                              key_id=self._key_id_for_usage(),
-                             realm_reason=usage_ctx.get("realm_reason", ""))
+                             realm_reason=usage_ctx.get("realm_reason", ""),
+                             engine=usage_ctx.get("engine"))
                 return
             try:
                 result, account = aggregate_with_envelope_retry(
                     upstream, payload, session_key, req_realm, model,
-                    holder, account, session_scope=self._session_scope())
+                    holder, account, session_scope=self._session_scope(),
+                    usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
                 return self._terminal_provider_error(exc, model, t_start)
             except UpstreamStatus as exc:
@@ -14982,7 +15245,8 @@ class Handler(BaseHTTPRequestHandler):
                          effort=usage_ctx.get("effort"),
                          effort_requested=usage_ctx.get("effort_requested"),
                          key_id=self._key_id_for_usage(),
-                         realm_reason=usage_ctx.get("realm_reason", ""))
+                         realm_reason=usage_ctx.get("realm_reason", ""),
+                         engine=usage_ctx.get("engine"))
             return self._json(200, result)
 
 
@@ -15063,6 +15327,14 @@ class _CatalogAutoSyncWatcher(object):
 
     def _sync_once(self, force_codex=False):
         changed = False
+        try:
+            cn_meta = _detect_trae_cn_client_meta()
+            if cn_meta.get("changed"):
+                log("catalog-autosync: Trae CN client meta updated -> %s (version_code=%s, source=%s)"
+                    % (cn_meta.get("ua"), cn_meta.get("version_code"), cn_meta.get("source")),
+                    level="INFO", tag="models")
+        except Exception as exc:
+            log("catalog-autosync: cn meta refresh failed: %s" % exc, tag="models")
         try:
             import _refresh_catalog as _rc
             _rc.register_realm_paths()

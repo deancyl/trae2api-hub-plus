@@ -34,6 +34,14 @@ import urllib.request
 
 from trae_account_types import ENTERPRISE_UNSUPPORTED_MESSAGE, is_enterprise_account
 
+try:
+    from trae_client import IDE_VERSION_CODE as _DEFAULT_VERSION_CODE
+    from trae_client import REALMS as _CLIENT_REALMS
+    _DEFAULT_CN_UA = _CLIENT_REALMS["cn"]["ua"]
+except Exception:
+    _DEFAULT_VERSION_CODE = "20261216"
+    _DEFAULT_CN_UA = "Trae CN/3.4.38"
+
 # ---------------------------------------------------------------------------
 # 双区出口表（.team/PROTOCOL.md 第一节）
 # ---------------------------------------------------------------------------
@@ -42,8 +50,8 @@ REALMS = {
         "name": "国内版 (China)",
         "core": "https://trae-api-cn.mchost.guru",
         "account": "https://api.trae.com.cn",
-        "ua": "Trae CN/3.4.3",
-        "version_code": "20260212",
+        "ua": _DEFAULT_CN_UA,
+        "version_code": _DEFAULT_VERSION_CODE,
         "region": "CN",
         "ai_region": "CN",
         "domain": "trae.com.cn",
@@ -56,7 +64,7 @@ REALMS = {
         "core": "https://core-normal.traeapi.us",
         "account": "https://grow-normal.trae.ai",
         "ua": "Trae/3.6.2",
-        "version_code": "20260212",
+        "version_code": _DEFAULT_VERSION_CODE,
         "region": "US",
         "ai_region": "US",
         "domain": "trae.ai",

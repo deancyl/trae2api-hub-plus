@@ -78,7 +78,7 @@ def _read_text(path):
         return ""
     data = _read_bytes(path)
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise AgentConfigError("%s is not UTF-8 text" % path)
 
@@ -114,14 +114,99 @@ def _prune_empty_parents(path, home=None):
         directory = os.path.dirname(directory)
 
 
-def _load_json(path, what):
+def _strip_jsonc(text):
+    """Strip // line comments, /* */ block comments, and trailing commas outside JSON strings."""
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    esc = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < n and text[i] not in ("\n", "\r"):
+                    i += 1
+                continue
+            if nxt == "*":
+                i += 2
+                closed = False
+                while i + 1 < n:
+                    if text[i] == "*" and text[i + 1] == "/":
+                        i += 2
+                        closed = True
+                        break
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                if not closed:
+                    raise ValueError("unterminated block comment")
+                continue
+        out.append(ch)
+        i += 1
+    no_comments = "".join(out)
+    # Remove trailing commas before } or ] outside strings.
+    cleaned = []
+    i = 0
+    n = len(no_comments)
+    in_str = False
+    esc = False
+    while i < n:
+        ch = no_comments[i]
+        if in_str:
+            cleaned.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            cleaned.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and no_comments[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if j < n and no_comments[j] in ("}", "]"):
+                i += 1
+                continue
+        cleaned.append(ch)
+        i += 1
+    return "".join(cleaned)
+
+
+def _load_json(path, what, jsonc=False):
     text = _read_text(path)
     if not text.strip():
         return {}
+    allow_jsonc = jsonc or str(path).lower().endswith(".jsonc")
     try:
-        data = json.loads(text)
+        data = json.loads(_strip_jsonc(text) if allow_jsonc else text)
     except ValueError as exc:
-        raise AgentConfigError("%s is not valid JSON (%s): %s" % (what, path, exc))
+        raise AgentConfigError("%s is not valid %s (%s): %s" % (
+            what, "JSONC" if allow_jsonc else "JSON", path, exc))
     if not isinstance(data, dict):
         raise AgentConfigError("%s must be a JSON object: %s" % (what, path))
     return data
@@ -279,8 +364,40 @@ def yaml_refs_upsert(text, key, value):
 # 文本级 TOML 编辑器（子集；纯标准库）
 # ---------------------------------------------------------------------------
 
-_TOML_TABLE_RE = re.compile(r"^\s*\[([A-Za-z0-9_.-]+)\]\s*(?:#.*)?$")
+_TOML_SEG_RE = r'''(?:[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*')'''
+_TOML_TABLE_RE = re.compile(
+    r"^\s*\[\s*(%s(?:\s*\.\s*%s)*)\s*\]\s*(?:#.*)?$" % (_TOML_SEG_RE, _TOML_SEG_RE)
+)
+_TOML_ARRAY_TABLE_RE = re.compile(
+    r"^\s*\[\[\s*(%s(?:\s*\.\s*%s)*)\s*\]\]\s*(?:#.*)?$" % (_TOML_SEG_RE, _TOML_SEG_RE)
+)
+_TOML_SEG_SPLIT_RE = re.compile(_TOML_SEG_RE)
 _TOML_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
+
+
+def _normalize_toml_table(raw_header):
+    parts = []
+    for seg in _TOML_SEG_SPLIT_RE.findall(str(raw_header or "")):
+        if len(seg) >= 2 and seg[0] == '"' and seg[-1] == '"':
+            try:
+                parts.append(json.loads(seg))
+            except ValueError:
+                parts.append(seg[1:-1])
+        elif len(seg) >= 2 and seg[0] == "'" and seg[-1] == "'":
+            parts.append(seg[1:-1])
+        else:
+            parts.append(seg)
+    return tuple(parts)
+
+
+def _toml_table_match(line):
+    m = _TOML_TABLE_RE.match(line)
+    if m:
+        return _normalize_toml_table(m.group(1)), False
+    m = _TOML_ARRAY_TABLE_RE.match(line)
+    if m:
+        return _normalize_toml_table(m.group(1)), True
+    return None
 
 
 def _toml_value(value):
@@ -293,39 +410,42 @@ def _toml_value(value):
 
 def toml_upsert_top_key(text, key, value):
     """Upsert 顶层 `key = value`（写到第一个 [table] 前）。"""
-    lines = text.split("\n")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
     rendered = "%s = %s" % (key, _toml_value(value))
     idx = 0
     first_table = len(lines)
     while idx < len(lines):
-        if _TOML_TABLE_RE.match(lines[idx]):
+        if _toml_table_match(lines[idx]) is not None:
             first_table = idx
             break
         m = _TOML_KEY_RE.match(lines[idx])
         if m and m.group(1) == key:
             lines[idx] = rendered
-            return "\n".join(lines)
+            return eol.join(lines)
         idx += 1
     # 找顶层段最后一个非空行插入
     insert = first_table
     while insert > 0 and not lines[insert - 1].strip():
         insert -= 1
     lines.insert(insert, rendered)
-    return "\n".join(lines)
+    return eol.join(lines)
 
 
 def toml_upsert_table(text, table, mapping):
-    """Upsert `[table]` 下的键值（表不存在则建在文件末尾）。"""
-    lines = text.split("\n")
+    """Upsert `[table]` 下的键值（兼容带单/双引号表头并保留原引号风格）。"""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+    target_norm = _normalize_toml_table(table)
     rendered = ["[%s]" % table]
     for k, v in mapping.items():
         rendered.append("%s = %s" % (k, _toml_value(v)))
     idx = 0
     while idx < len(lines):
-        m = _TOML_TABLE_RE.match(lines[idx])
-        if m and m.group(1) == table:
+        tm = _toml_table_match(lines[idx])
+        if tm is not None and not tm[1] and tm[0] == target_norm:
             end = idx + 1
-            while end < len(lines) and not _TOML_TABLE_RE.match(lines[end]):
+            while end < len(lines) and _toml_table_match(lines[end]) is None:
                 end += 1
             body = dict(mapping)
             j = idx + 1
@@ -340,13 +460,13 @@ def toml_upsert_table(text, table, mapping):
                     insert -= 1
                 extra = ["%s = %s" % (k, _toml_value(v)) for k, v in body.items()]
                 lines[insert:insert] = extra
-            return "\n".join(lines)
+            return eol.join(lines)
         idx += 1
     while lines and not lines[-1].strip():
         lines.pop()
     lines.append("")
     lines.extend(rendered)
-    return "\n".join(lines) + "\n"
+    return eol.join(lines) + eol
 
 
 # ---------------------------------------------------------------------------
@@ -661,7 +781,6 @@ def _apply_codex(paths, ctx):
         "name": PROVIDER_NAME,
         "base_url": ctx["base_url_v1"],
         "wire_api": "responses",
-        "env_key": "OPENAI_API_KEY",
         "requires_openai_auth": True,
         "supports_websockets": False,
         "stream_idle_timeout_ms": 300000,
@@ -682,36 +801,75 @@ def _apply_codex(paths, ctx):
     return out
 
 
-def _apply_opencode(paths, ctx):
-    """Register the gateway as an OpenCode provider.
+def _opencode_config_path(home):
+    base = os.path.join(home, ".config", "opencode")
+    jsonc_path = os.path.join(base, "opencode.jsonc")
+    json_path = os.path.join(base, "opencode.json")
+    if os.path.isfile(jsonc_path):
+        return jsonc_path
+    if os.path.isfile(json_path):
+        return json_path
+    return json_path
 
-    OpenCode expects ``provider.<id>.models`` to be an **object keyed by model
-    id** (``{"<id>": {"name": ..., "limit": {...}}}``). The previous array form
-    was ignored by OpenCode, so the one-click configuration had no effect.
-    """
+
+def _apply_opencode(paths, ctx):
+    """Register the gateway as an OpenCode provider (V1/V2 dual-compat)."""
     path = paths["config"]
-    data = _load_json(path, "opencode config")
+    data = _load_json(path, "opencode config", jsonc=True)
     models = {}
     for entry in ctx.get("models") or []:
         mid = entry.get("id")
         if not mid:
             continue
-        item = {"name": entry.get("name") or mid}
+        mid_s = str(mid)
+        item = {
+            "name": entry.get("name") or mid_s,
+            "modelID": mid_s,
+        }
         limit = {}
-        if entry.get("context_window"):
-            limit["context"] = int(entry["context_window"])
-        if entry.get("max_output"):
-            limit["output"] = int(entry["max_output"])
+        ctx_win = entry.get("context_window") or entry.get("context_length")
+        if ctx_win:
+            try:
+                limit["context"] = int(ctx_win)
+            except (TypeError, ValueError):
+                pass
+        max_out = entry.get("max_output") or entry.get("max_output_tokens")
+        if max_out:
+            try:
+                limit["output"] = int(max_out)
+            except (TypeError, ValueError):
+                pass
         if limit:
             item["limit"] = limit
-        models[str(mid)] = item
+        caps = entry.get("capabilities") if isinstance(entry.get("capabilities"), dict) else {}
+        mods = entry.get("modalities") if isinstance(entry.get("modalities"), dict) else {}
+        mod_in = mods.get("input") if isinstance(mods.get("input"), list) else None
+        is_vision = bool(
+            entry.get("multimodal")
+            or entry.get("vision")
+            or entry.get("supports_vision")
+            or caps.get("vision")
+            or (mod_in and "image" in mod_in)
+        )
+        if is_vision:
+            in_list = [str(x) for x in mod_in] if mod_in else ["text", "image"]
+            if "image" not in in_list:
+                in_list.append("image")
+            item["modalities"] = {
+                "input": in_list,
+                "output": ["text"],
+            }
+        models[mid_s] = item
+    endpoint = {
+        "baseURL": ctx["base_url_v1"],
+        "apiKey": ctx["api_key"],
+    }
     provider = {
         "npm": "@ai-sdk/openai-compatible",
+        "package": "@opencode/ai/providers/openai-compatible",
         "name": PROVIDER_NAME,
-        "options": {
-            "baseURL": ctx["base_url_v1"],
-            "apiKey": ctx["api_key"],
-        },
+        "options": dict(endpoint),
+        "settings": dict(endpoint),
         "models": models,
     }
     data = deep_merge(data, {"provider": {PROVIDER_ID: provider}})
@@ -823,10 +981,12 @@ CLIENTS = {
         "desc": "OpenCode；注册 openai-compatible provider。",
         "protocol": "openai",
         "files": lambda home: {
-            "config": os.path.join(home, ".config", "opencode", "opencode.json"),
+            "config": _opencode_config_path(home),
         },
         "probe": lambda home: (
             os.path.isdir(os.path.join(home, ".config", "opencode"))
+            or os.path.isfile(os.path.join(home, ".config", "opencode",
+                                           "opencode.jsonc"))
             or os.path.isfile(os.path.join(home, ".config", "opencode",
                                            "opencode.json"))
             or bool(shutil.which("opencode"))
@@ -908,8 +1068,9 @@ def _probe_details(client_id, client, home):
         odir = os.path.join(home, ".config", "opencode")
         if os.path.isdir(odir):
             evidence.append("目录存在: %s" % odir)
-        if os.path.isfile(files_map.get("config", "")):
-            evidence.append("opencode.json 已存在")
+        cfg_path = files_map.get("config", "")
+        if os.path.isfile(cfg_path):
+            evidence.append("%s 已存在" % os.path.basename(cfg_path))
         if shutil.which("opencode"):
             evidence.append("PATH 探测到 opencode")
     elif client_id == "dsh":
@@ -1158,7 +1319,7 @@ def fetch_models_from_gateway(base_url, api_key, timeout=10):
                 entry["context_window"] = int(context)
             except (TypeError, ValueError):
                 pass
-        out_tokens = item.get("max_output_tokens")
+        out_tokens = item.get("max_output_tokens") or item.get("max_output")
         if out_tokens:
             try:
                 entry["max_output"] = int(out_tokens)
@@ -1167,6 +1328,10 @@ def fetch_models_from_gateway(base_url, api_key, timeout=10):
         name = item.get("name")
         if name:
             entry["name"] = str(name)
+        for key in ("capabilities", "multimodal", "reasoning_efforts",
+                    "consumption_rate", "modalities"):
+            if item.get(key) is not None:
+                entry[key] = item[key]
         models.append(entry)
     return models[:80]
 

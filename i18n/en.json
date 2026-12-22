@@ -337,7 +337,10 @@
     "(已自定义)": "(customized)",
     "（设置页还没有 Key）": "(no keys in Settings yet)",
     "（近 24 小时消耗外推）": "(extrapolated from the last 24h)",
-    "API 等价花费（参考 OpenRouter 价）": "API-equivalent spend (OpenRouter pricing)",
+    "API 等价花费（参考估算，非官方账单）": "API-equivalent spend (CNY ref. est., not official bill)",
+    "全部模型已定价 · 非 Trae 官方账单": "All models priced · CNY est., not official Trae bill",
+    "按人民币等效单价（官方覆盖价优先，否则按 OpenRouter 公开价 × 参考汇率折算），仅作参考估算，非 Trae 官方账单": "Estimated in CNY (official override first, otherwise OpenRouter public price × reference FX). Reference only, not an official Trae bill.",
+    "参考估算 · CNY (¥) · 非 Trae 官方账单": "Ref. est. · CNY (¥) · not official Trae bill",
     "最快耗尽账号（24h 外推）": "First account to run dry (24h)",
     "签到 / 领取成功率（30 天）": "Check-in / claim success (30 days)",
     "积分包 / 获取记录": "Credit packs / grants",
@@ -1032,7 +1035,8 @@
     "总 Token {0}": "Total tokens {0}",
     "口径：基于最近请求表当前页（第 {0} 页 · 样本 {1} 条 / 全量 {2} 条），这两列只对样本负责，不是全量聚合，数字不可相减。": "Basis: the current page of the recent-request table (page {0} · {1} sampled / {2} total). These two columns describe the sample only, not a full aggregate; the numbers cannot be subtracted.",
     "统计加载失败：{0}": "Failed to load analytics: {0}",
-    "{0} 个模型未定价 · 见": "{0} models unpriced · see",
+    "汇率 {0}": "FX {0}",
+    "{0} 个模型未定价 · 见": "{0} models unpriced (CNY ref.) · see",
     "{0} 个账号查询失败": "{0} accounts failed to load",
     "签到 {0} · 保活 {1} · cron {2} · 时区 {3} · 上次 {4} · 下次 {5}": "check-in {0} · keep-alive {1} · cron {2} · time zone {3} · last {4} · next {5}",
     "领取成功 {0} 积分（{1}）": "Claimed +{0} credits ({1})",
@@ -1072,7 +1076,14 @@
     "系统制造商/型号：{0}": "System manufacturer/model: {0}",
     "处理器型号：{0}": "Processor: {0}",
     "本机运行在虚拟机中（{0}，风控评分 {1}/100）": "Running in a VM ({0}, risk score {1}/100)",
-    "官方风控判定：是虚拟机（评分 {0}，类型码 {1}）": "Upstream risk verdict: VM (score {0}, type {1})"
+    "官方风控判定：是虚拟机（评分 {0}，类型码 {1}）": "Upstream risk verdict: VM (score {0}, type {1})",
+    "远端目录新增 {0} 个模型（{1}，保持隔离）": "Remote catalog added {0} models ({1}, kept isolated)",
+    "远端倍率变化 {0} 项（{1}）": "Remote rate changed ({0}: {1})",
+    "检测到 {0} 次 4000105 历史消息丢失错误": "Detected {0} missing-history errors (4000105)",
+    "检测到 {0} 次参数/未知模型错误（400/4001/4023）": "Detected {0} param/unknown-model errors (400/4001/4023)",
+    "检测到 {0} 次空响应/仅思考流异常（占比 {1}%）": "Detected {0} empty/reasoning-only streams ({1}%)",
+    "检测到 {0} 次上游 502/工具调用失败（其中 4027 工具失败 {1} 次）": "Detected {0} upstream 502/tool errors ({1} tool 4027)",
+    "模型 {0} 连续 {1} 次长上下文请求缓存命中为 0": "Model {0} had {1} consecutive long-context requests with 0 cached tokens"
   },
   "fragments": {
     "不限量": "Unlimited",
@@ -1162,6 +1173,9 @@
     "原生多模态感知、前沿编码能力，以及 1M 上下文深度，适合高强度工作流": "Native multimodal perception, advanced coding and a 1M context window for intensive workflows.",
     "通义千问": "Qwen",
     "· Hyper-V（微软）": "· Hyper-V (Microsoft)",
+    "巡检提示": "Drift Notice",
+    "忽略提示": "Dismiss notice",
+    "· 倍率变化": "· Rate changed",
     "（无）": "(none)"
   }
 }

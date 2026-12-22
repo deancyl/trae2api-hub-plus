@@ -1,3 +1,43 @@
+## [1.15.0] - 2026-12-22
+
+### 升级：全链路人民币计价修复、Codex/OpenCode 配置兼容根治、CN 指纹零网络热更新与协议漂移只读巡检
+
+**白话总结**：
+这次是一次把日常使用中最影响体验的 4 大块痛点一次性打通的综合升级：
+1. **看懂真实人民币参考花销**：以前看板里“等效花费”全都是 `0`（计价代码断链了），而且只按美元显示。现在彻底接通，统一用 **人民币（`¥`）** 做主显示；你还可以直接在 `usage/pricing-overrides.json` 里填国产模型官方人民币挂牌价，没填的自动按 OpenRouter 公开价 × 参考汇率（默认 `7.1`）折算，查不到的老实标“未定价”，绝不瞎猜。历史 `usage.jsonl` 原件一个字节都不改，看板统计时只读重算就能立刻看到曲线。
+2. **修好 Codex / OpenCode 一键配置的两个隐蔽大坑**：以前用面板配置 Codex 时，遇到带引号的 `[model_providers."trae2api-hub"]` 表头会写出重复表头把 `config.toml` 写坏，还会覆盖重试参数；以前智能体配置页的 `GET /agents/models` 一直返回空数组，OpenCode 也对不上本机 `opencode.jsonc`。现在全部修好，兼容 OpenCode 官方 V1/V2 字段与带注释的 `.jsonc`，同时统一了全链路缓存读字段，还补上了 CDP 桥接用量记账和每条请求的 `engine` 引擎标识。
+3. **Trae 客户端后台升级后网关免重启自动跟进**：以前网关只在启动时读一次 Trae CN 的 `product.json`，客户端自动升级后请求头指纹还停在旧版本。现在 60 秒后台巡检会零网络盯住 `product.json`，一变就热更新内存版本号，顺带把代码里残留的旧默认值 `3.4.3 / 20260212` 全部清零。
+4. **上游变了提前知道，不再误报噪声**：接入了低频只读远端目录变化检测（默认 12 小时一次，新模型仍严格隔离不乱进推理）和协议漂移只读巡检接口 `GET /diagnostics/drift`。它会自动过滤“没号可用 / 429 忙”这类噪声，并把 `979` 内容审核拒绝单独归类——**不会误报成协议变动**；看板顶部只在真正检测到疑似协议漂移、缓存连续为 0 或远端目录变化时才会弹出轻量提示。
+
+**技术细节**：
+1. **P0 — 人民币（CNY / `¥`）等效计价全链路修复（`trae_pricing.py` / `trae_proxy.py` / `trae_stats.py` / `dashboard.html` / `dashboard-v3.js` / `i18n/en.json` / `_refresh_pricing.py`）**：
+   - `trae_pricing.py` 新增 `get_usd_cny()`（优先级：`TRAE_USD_CNY` 环境变量 → `usage/pricing-overrides.json` `_meta.usd_cny` → `pricing/trae_pricing.json` `meta.usd_cny` → 默认 `7.1`）、mtime 感知缓存读取 `pricing/trae_pricing.json`（支持 `flat` + `bands` 长上下文阶梯价）、CNY/USD 双币种覆盖价（`load_overrides()` 与旧版 USD 口径 `price_for()` / `cost_of()` 严格折算对齐，大小写无关匹配）；
+   - 补齐 `entry_for()`、`compute_row()`、`summary_for_models()` 缺失接口；严格拒绝 `bool`/`None`/`NaN`/`Inf`/负数单价及非有限 token；损坏 JSON 使用 PID+线程隔离临时文件原子备份 `.corrupted` 并按 `(mtime_ns, size)` 缓存告警，杜绝 Windows 并发 `[WinError 32]/[WinError 5]`；
+   - `trae_proxy.py`：`record_usage()` 传入 `usage_dir=USAGE_DIR` 并记录 `WARN` 日志（不再静默吞错）；`model_entry()` 透传人民币主字段与 `bands` 阶梯价；`GET /pricing` 保持面板鉴权并返回 `{ok, currency: "CNY", usd_cny, meta, table, overrides, unpriced, prices}`；
+   - `trae_stats.py`：聚合层（`usage_snapshot()` / `usage_daily()` / `compute_usage_analytics()`）对 `priced is not True` 的历史行执行只读重算回退并标 `cost_recomputed: true`，绝不改写 `usage/usage.jsonl` 原件；移除未使用的顶层 `import trae_pricing`；
+   - `dashboard.html` / `dashboard-v3.js` / `i18n/en.json`：切为 `¥` 主显示（`chartCost`、`sparkline`、`loadInsights()`），拆分汇率与提示文案节点以修复英文 i18n 精确匹配与 `{0}` 模板替换；`_refresh_pricing.py` 新增 `--usd-cny` 并改用原子写入。
+2. **P1 — Codex / OpenCode 配置兼容、缓存键统一与 CDP/`engine` 补丁（`trae_agents.py` / `trae_proxy.py` / `trae_anthropic.py`）**：
+   - `trae_agents.py`：`_read_text()` 改用 `utf-8-sig` 透明兼容 UTF-8 BOM；重写 `_TOML_TABLE_RE`、`toml_upsert_top_key()`、`toml_upsert_table()` 支持带双/单引号表头（如 `[model_providers."trae2api-hub"]`），保留原引号风格与 CRLF/LF 换行符，消除重复声明表头导致的 `tomllib.loads()` 崩溃；`_apply_codex()` 保留用户自定义 `stream_max_retries` / `request_max_retries`，不强写 `env_key`；
+   - OpenCode 支持自动探测优先复用 `opencode.jsonc`（纯标准库 `_strip_jsonc()` 剥离 `//`、`/* */` 注释与尾逗号且不误伤字符串内 URL），按官方 V1/V2 双兼容结构生成配置（顶层 `"provider"`、`npm`/`package`、`options`/`settings`、`models.<id>.{name, modelID, limit, modalities}`），补齐多模态 `modalities.input` 的 `"image"` 并防御非法数值限额；`fetch_models_from_gateway()` 保留完整能力与倍率元数据；
+   - `trae_proxy.py`：修复 `gateway_models_for_agents()` 解包 `fetch_models_merged()` 的 `(mid, meta, region)` 三元组并复用 `dedupe_model_entries()`；`/agents/apply` 为 `opencode` 补齐本地模型预填；
+   - 统一缓存读字段四键集合（`cache_read_input_tokens`、`prompt_cache_hit_tokens`、`cached_tokens`、`cache_read_input_tokens_total`）至 `trae_proxy.py`（`_extract_usage` / `_responses_usage`）与 `trae_anthropic.py`；
+   - 为 `_handle_agent_ui()`（CDP 桥接）补齐 `record_usage(..., engine="cdp")` 与 SSE 流式断连/写入异常保护（`499`/`502`，头发出后不调 `_error()`）；`record_usage()` 新增 `engine` 字段（`v5`/`v3`/`solo`/`raw`/`cdp`）并在 `aggregate_with_envelope_retry()` 中透传 `usage_ctx`。
+3. **P1 — Trae CN 客户端版本/指纹统一与零网络热更新（`trae_client.py` / `trae_accounts.py` / `trae_fingerprint.py` / `trae_proxy.py`）**：
+   - `trae_client.py` 新增线程安全 `cn_product_json_candidates()`、`cn_product_json_path()`、`refresh_cn_client_meta()`，按 `(path, mtime_ns, size)` 热更新 `REALMS["cn"]`（使用单次 `os.stat` + `stat.S_ISREG`；环境变量最高优先；整体替换 `_CN_LAST_PROD` 防跨版本/跨文件混拼；空 `{}` 不污染路径；兼容 `date` 前导空格）；
+   - 清除 `trae_client.py`、`trae_accounts.py`、`trae_proxy.py`（`TRAE_REALMS` 等）生产代码中的 `20260212` 与 `Trae CN/3.4.3` 残留；`trae_fingerprint.py` 复用统一路径发现；
+   - `trae_proxy.py` 新增 `_CN_REALM_LOCK` 防多线程交错回滚 `TRAE_REALMS["cn"]`，并将零网络 `refresh_cn_client_meta()` 挂入 60s 周期 `_CatalogAutoSyncWatcher._sync_once()`。
+4. **P2 — 远端目录低频变化检测与协议漂移只读巡检（`trae_tasks.py` / `trae_stats.py` / `trae_proxy.py` / `dashboard-v3.js` / `dashboard-v3.css` / `i18n/en.json`）**：
+   - `trae_tasks.py`：在 `task_catalog_refresh()` 中接入受 `TRAE_REMOTE_CATALOG_POLL_HOURS`（默认 `12`，`0` 禁用，校验 `math.isfinite`）控制的只读 `fetch_remote_models()`（跳过 `intl`），通过 `tempfile.NamedTemporaryFile` + `fsync` + `os.replace` 原子写入 `usage/catalog_drift.json`；失败保留上次成功 `fetched_at` 并以 `last_attempt_at` 控制冷却，完整 JWT 脱敏，快照异常不误报 `added`，`catalog_only` 严格隔离不入推理；
+   - `trae_stats.py`：新增 `compute_protocol_drift()`（带 `JsonResultCache`，显式校验 `math.isfinite(window_hours)`），剔除 `no usable account` 与 `429 busy` 噪声；`979` / `input sensitive content` / 截断 `finish=input_sens` 独立归入 `content_moderation` 且不触发 `drift_detected`；先判 `4027` 避免内嵌 `invalid params` 双重计入 `param_or_model_errors`；收紧 `502`/TLB 匹配排除网关通用 502 包装的应用错误与 `id=502`；检测 `cached_reported=True` & `prompt_tokens >= 10000` 连续 `>= 10` 次 `cached_tokens == 0`；
+   - `trae_proxy.py`：新增受面板鉴权保护的 `GET /diagnostics/drift`（返回前 `dict()` 浅拷贝防污染缓存）；丰富 `_CATALOG_DISCOVERY_STATUS` 与 `GET /models/discovery` 的 `added`/`removed`/`rate_changed`/`fetched_at`/`last_attempt_at` 字段；
+   - `dashboard-v3.js` / `dashboard-v3.css` / `i18n/en.json`：重写静默请求 `getQuiet()`（401 不触发 `panelNeedsLogin` 弹窗），点亮 `d.added`/`d.rate_changed` 并按需渲染轻量只读告警横幅；补齐 `i18n/en.json` `"patterns"` 与 `"fragments"` 词条。
+
+**验证**：
+- 新增 3 套专项回归测试：`test_pricing.py`（16/16）、`test_cn_meta_refresh.py`（14/14）、`test_protocol_drift.py`（22/22），并扩展 `test_agent_opencode.py`（含 `tomllib.loads()` 引号表头校验、JSONC 与 BOM/CRLF 回归）；
+- 回归通过：`test_model_refresh` + `test_pricing` + `test_agent_opencode` + `test_cn_meta_refresh` + `test_v5_client` + `test_issue_solo_groups`（**179/179 PASS**）、`test_issue_stream_usage` + `test_http_body_parsing`（**45/45 PASS**）、`_test_trae.py`（**253/253 PASS**）、`node --check dashboard-v3.js` + `node test_issue_dashboard.js`（**55/55 PASS**）、`i18n/en.json` 解析与 Node DOM/i18n 桩验证通过；
+- 真实只读核验：`usage/usage.jsonl`（5,394 行）SHA 不变，聚合层重算 `cost_usd=11.590279` / `cost_cny=82.291` / `cost_recomputed=True`；720h 漂移回放准确收敛至 `param_or_model_errors=4`、`history_errors=4`、`empty_stream=28`、`upstream_502_or_tool=102`（76 真实 502/TLB + 26 真实 4027）、`content_moderation=31`（不触发漂移）；
+- 脱钩重启线上网关 `/health` 返回 `200 OK`（`/pricing`、`/diagnostics/drift`、`/agents/models` 未登录均正常返回 `401`）。
+
 ## [1.14.11] - 2026-12-20
 
 ### 修复：Trae CN 内容安全拒绝（`979` / `input sensitive content`）不再误判 502 与无效重试

@@ -11,6 +11,7 @@
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 import urllib.request
@@ -191,10 +192,15 @@ def build(or_models, models):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-live", action="store_true")
+    ap.add_argument("--usd-cny", type=float, default=USD_CNY,
+                    help="Override meta.usd_cny exchange rate (default: %.1f)" % USD_CNY)
     args = ap.parse_args()
+    if not (math.isfinite(args.usd_cny) and args.usd_cny > 0):
+        ap.error("--usd-cny must be a positive finite number")
     models = catalog_models()
     if args.no_live:
-        data = json.load(open(OUT, encoding="utf-8"))
+        with open(OUT, encoding="utf-8-sig") as fh:
+            data = json.load(fh)
         print("快照 %d 个模型，覆盖 %d 个目录模型"
               % (len(data.get("models") or {}), len(models)))
         return
@@ -204,7 +210,7 @@ def main():
         "meta": {
             "generated_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             "base_currency": "USD",
-            "usd_cny": USD_CNY,
+            "usd_cny": args.usd_cny,
             "source": OPENROUTER,
             "note": "参考价，不是 Trae 官方账单；exact=false 为同系列近似",
         },

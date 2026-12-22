@@ -534,15 +534,19 @@ def read_local_trae_identity(workspace_path=None, appdata_dir=None, install_dir=
             pass
 
     # 3. product.json: appVersion / version / date / quality
-    prod_candidates = []
-    if install_dir:
-        prod_candidates.append(os.path.join(install_dir, "resources", "app", "product.json"))
-    local_app = os.environ.get("LOCALAPPDATA") or ""
-    if local_app:
-        prod_candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
-    for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
-        if pf:
-            prod_candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
+    try:
+        import trae_client as _tc
+        prod_candidates = _tc.cn_product_json_candidates(install_dir=install_dir)
+    except Exception:
+        prod_candidates = []
+        if install_dir:
+            prod_candidates.append(os.path.join(install_dir, "resources", "app", "product.json"))
+        local_app = os.environ.get("LOCALAPPDATA") or ""
+        if local_app:
+            prod_candidates.append(os.path.join(local_app, "Programs", "Trae CN", "resources", "app", "product.json"))
+        for pf in (os.environ.get("ProgramFiles") or "", os.environ.get("ProgramFiles(x86)") or ""):
+            if pf:
+                prod_candidates.append(os.path.join(pf, "Trae CN", "resources", "app", "product.json"))
     for ppath in prod_candidates:
         if os.path.isfile(ppath):
             try:

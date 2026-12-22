@@ -4,12 +4,20 @@
 (function(){
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = {accounts:[], models:[], analytics:null, daily:null, recent:null, tasks:null, discovery:null, probe:null, loaded:{}};
+  const state = {accounts:[], models:[], analytics:null, daily:null, recent:null, tasks:null, discovery:null, probe:null, drift:null, driftDismissed:false, loaded:{}};
   const TIP = '#traeChartTip';
   function realm(){ return window.VIEW_REALM || 'cn'; }
   function esc(v){ return (typeof window.esc === 'function') ? window.esc(v) : String(v == null ? '' : v).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s])); }
   function fmt(v){ return (typeof window.fmt === 'function') ? window.fmt(v) : (Number(v)||0).toLocaleString(); }
   async function get(url){ try{ return await getJSON(url); }catch(e){ console.warn('v3 fetch failed', url, e); return null; } }
+  async function getQuiet(url){
+    try{
+      const hdrs = (typeof authHeaders === 'function') ? authHeaders() : {};
+      const r = await fetch(url, {cache:'no-store', headers: hdrs});
+      if(!r || !r.ok) return null;
+      return await r.json();
+    }catch(_e){ return null; }
+  }
   function num(v){ return Number(v) || 0; }
   function daysLeft(ts){ if(!ts) return null; return Math.ceil((ts*1000 - Date.now())/86400000); }
 
@@ -132,7 +140,7 @@
         + chartCard('chartModels','模型用量占比','时间窗口内 Token 份额','SHARE','narrow')
         + chartCard('chartAccounts','账号用量','按 Token 排序 · 悬停看请求','ACCOUNTS','narrow')
         + chartCard('chartPerf','模型生成速度','tok/s · 仅统计有生成耗时的请求','SPEED','wide')
-        + chartCard('chartCost','参考花费趋势','OpenRouter 公开价 · USD/CNY','COST','wide')
+        + chartCard('chartCost','参考花费趋势','参考估算 · CNY (¥) · 非 Trae 官方账单','COST','wide')
         + chartCard('chartCache','缓存命中构成','命中 / 未命中 Token','CACHE','narrow')
         + chartCard('chartHeat','请求热力','最近 1000 条请求 · 星期 × 小时','HEAT','full')
         + '</div>');
@@ -312,7 +320,7 @@
   }
 
   async function loadOverviewPage(force){
-    if(state.loaded.overview && !force){ renderOverview(); return; }
+    if(state.loaded.overview && !force){ renderOverview(); renderDriftBanner(); return; }
     const [daily, analytics] = await Promise.all([
       get('/usage/daily?days=14&group=model&realm=' + encodeURIComponent(realm())),
       get('/usage/analytics?range=day')
@@ -322,6 +330,7 @@
     state.loaded.overview = true;
     renderOverview();
     decorateKpi();
+    loadDriftBanner();
   }
 
   function decorateKpi(){
@@ -329,7 +338,7 @@
     if(!cards.length || !state.daily) return;
     const vals = (state.daily.series||[]).map(s=>num(s.total_tokens));
     const reqs = (state.daily.series||[]).map(s=>num(s.requests));
-    const costs = (state.daily.series||[]).map(s=>num(s.cost_usd));
+    const costs = (state.daily.series||[]).map(s=>num(s.cost_cny));
     const cache = (state.daily.series||[]).map(s=>s.prompt_tokens ? 100*num(s.cached_tokens)/s.prompt_tokens : 0);
     const speed = (state.daily.series||[]).map(s=>s.requests ? num(s.total_tokens)/Math.max(1,num(s.completion_tokens)) : 0);
     if(cards[0]) addSpark(cards[0], vals, 'var(--v3-chart-1)');
@@ -429,17 +438,65 @@
     return ({ok:'可用', risk_control:'风控', unavailable:'不可用', auth:'鉴权失败',
              rate_limited:'限流', no_account:'无账号', error:'失败'})[status] || status || '未知';
   }
+  function renderDriftBanner(){
+    let el = $('v3DriftBanner');
+    if(state.driftDismissed){ if(el) el.style.display='none'; return; }
+    const d = state.drift;
+    const alerts = (d && d.drift_detected && Array.isArray(d.alerts)) ? d.alerts : [];
+    const cd = (d && d.catalog_drift) || {};
+    const added = Array.isArray(cd.added) ? cd.added : [];
+    const rateChanged = Array.isArray(cd.rate_changed) ? cd.rate_changed : [];
+    // 明确不在仅触发 979 内容审核（drift_detected=false 且无目录新增/倍率变化）时展示告警横幅
+    if(!alerts.length && !added.length && !rateChanged.length){
+      if(el) el.style.display='none';
+      return;
+    }
+    if(!el){
+      const main = document.querySelector('main');
+      if(!main) return;
+      el = document.createElement('div');
+      el.id = 'v3DriftBanner';
+      el.className = 'v3-drift-banner';
+      main.insertBefore(el, main.firstChild);
+    }
+    const isHigh = alerts.some(a => a && a.severity === 'high');
+    el.className = 'v3-drift-banner' + (isHigh ? ' high' : '');
+    const parts = [];
+    alerts.forEach(a => {
+      if(a && a.message) parts.push('<span>' + esc(a.message) + '</span>');
+    });
+    if(added.length){
+      parts.push('<span>远端目录新增 ' + added.length + ' 个模型（' + added.slice(0,3).map(esc).join('、') + (added.length>3?' 等':'') + '，保持隔离）</span>');
+    }
+    if(rateChanged.length){
+      const preview = rateChanged.slice(0,2).map(x => esc(x.display_name || x.key) + ' ' + esc(x.old) + '→' + esc(x.new)).join('、');
+      parts.push('<span>远端倍率变化 ' + rateChanged.length + ' 项（' + preview + (rateChanged.length>2?' 等':'') + '）</span>');
+    }
+    el.style.display = 'flex';
+    el.innerHTML = '<div class="v3-drift-body"><b>巡检提示</b> ' + parts.join(' · ') + '</div>'
+      + '<button type="button" class="v3-drift-close" aria-label="忽略提示">×</button>';
+    const btn = el.querySelector('.v3-drift-close');
+    if(btn) btn.addEventListener('click', ()=>{ state.driftDismissed=true; el.style.display='none'; });
+  }
+  async function loadDriftBanner(){
+    const d = await getQuiet('/diagnostics/drift');
+    if(d && typeof d === 'object') state.drift = d;
+    renderDriftBanner();
+  }
   function renderDiscoveryLine(){
     const el=$('modelDiscoveryLine');
     if(!el) return;
     const d=(state.discovery&&state.discovery.realms&&state.discovery.realms[realm()])||{};
     const p=(state.discovery&&state.discovery.probe&&state.discovery.probe.realms&&state.discovery.probe.realms[realm()])||{};
-    const when=d.at?new Date(d.at*1000).toLocaleString():'尚未发现';
+    const ts=d.at||d.fetched_at||0;
+    const when=ts?new Date(ts*1000).toLocaleString():'尚未发现';
     const age=d.age_seconds==null?'':(' · '+Math.max(0,Math.round(d.age_seconds/60))+' 分钟前');
+    const rateChanged=Array.isArray(d.rate_changed)?d.rate_changed:[];
     el.innerHTML='快照：<b>'+(d.count||0)+'</b> 个 · 面板目录 <b>'+((window.MODELS_DATA||[]).length)+'</b> 个 · 刷新来源 '+esc(d.source||'—')
       + ' · '+when+age
       + ' · 探测 <b style="color:var(--accent2)">'+(p.ok||0)+'</b> / '+(p.total||0)
-      + (d.added&&d.added.length?(' · 新增 '+d.added.slice(0,3).map(esc).join('、')+(d.added.length>3?(' 等 '+d.added.length+' 个'):'')):'')
+      + (d.added&&d.added.length?(' · 新增 <b style="color:var(--warn)">'+d.added.slice(0,3).map(esc).join('、')+(d.added.length>3?(' 等 '+d.added.length+' 个'):'')+'</b>'):'')
+      + (rateChanged.length?(' · 倍率变化 <b style="color:var(--warn)">'+rateChanged.length+'</b> 个'):'')
       + (state.probe&&state.probe.job&&state.probe.job.state==='running'?' · <span style="color:var(--warn)">探测中…</span>':'');
   }
   async function loadDiscoveryStatus(){
@@ -447,6 +504,7 @@
     if(disc) state.discovery=disc;
     if(status) state.probe=status;
     renderDiscoveryLine();
+    loadDriftBanner();
     if(status && status.job && status.job.state==='running') pollProbe();
     // The model table already fetches the selected realm; only explicit refresh bypasses TTL.
   }
@@ -646,8 +704,8 @@
     if(perf.length) TraeCharts.render('chartPerf',{type:'hbar',data:{items:perf},legend:'chartPerfLegend'});
     else chartEmpty('chartPerf','暂无生成速度数据');
 
-    const costs = (daily&&daily.series||[]).map(s=>num(s.cost_usd));
-    if(costs.some(v=>v>0)) TraeCharts.render('chartCost',{type:'line',labels,series:[{name:'USD',values:costs,color:'var(--v3-chart-4)'}],legend:'chartCostLegend',yFormat:v=>'$'+(v<1?v.toFixed(3):v.toFixed(1))});
+    const costs = (daily&&daily.series||[]).map(s=>num(s.cost_cny));
+    if(costs.some(v=>v>0)) TraeCharts.render('chartCost',{type:'line',labels,series:[{name:'CNY (¥)',values:costs,color:'var(--v3-chart-4)'}],legend:'chartCostLegend',yFormat:v=>'¥'+(v<1?v.toFixed(3):v.toFixed(2))});
     else chartEmpty('chartCost','暂无已定价模型的请求');
 
     const summary = (state.analytics&&state.analytics.summary)||{};
@@ -876,7 +934,7 @@
     }, 30000);
   }
 
-  window.V3={init,onTab,state,decorateAccounts,decorateModels,loadAnalyticsPage,loadOverviewPage};
+  window.V3={init,onTab,state,decorateAccounts,decorateModels,loadAnalyticsPage,loadOverviewPage,loadDriftBanner,renderDriftBanner};
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',()=>setTimeout(init,0));
   else setTimeout(init,0);
 })();

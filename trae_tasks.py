@@ -33,10 +33,12 @@ issue #6：调度器后台签到默认 45s + 0~75s 抖动；手动 run_batch_che
 """
 import inspect
 import json
+import math
 import os
 import random
 import re
 import sys
+import tempfile
 import threading
 import time
 
@@ -70,6 +72,9 @@ ENV_TASK_JITTER = "TRAE_TASK_JITTER_SECONDS"
 MAX_PACING_SECONDS = 24 * 3600.0
 STATE_VERSION = 2
 TASKS_FILE_NAME = "tasks.json"
+CATALOG_DRIFT_FILE_NAME = "catalog_drift.json"
+ENV_REMOTE_CATALOG_POLL_HOURS = "TRAE_REMOTE_CATALOG_POLL_HOURS"
+DEFAULT_REMOTE_CATALOG_POLL_HOURS = 12.0
 HISTORY_LIMIT = 200
 PANEL_CACHE_TTL = 20                          # 兼容旧接口；新实现不做上游缓存
 DEFAULT_USAGE_DIR = os.path.join(HERE, "usage")
@@ -97,6 +102,14 @@ _panel_cache = {}
 _panel_lock = threading.Lock()
 _STATE_LOCK = threading.RLock()
 _TOKENISH_RE = re.compile(r"[A-Za-z0-9_\-]{32,}")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
+
+
+def _scrub_catalog_error(text, limit=160):
+    if text is None:
+        return ""
+    cleaned = _JWT_RE.sub("<脱敏:jwt>", str(text))
+    return _scrub(cleaned, limit)
 
 
 def set_logger(fn):
@@ -1820,7 +1833,234 @@ def task_model_probe(pool=None, accounts=None, trigger="manual", limit=6):
 # ---------------------------------------------------------------------------
 # 任务 3：模型目录刷新
 # ---------------------------------------------------------------------------
-def task_catalog_refresh(pool=None, accounts=None, trigger="manual"):
+def catalog_drift_path(target_dir=None):
+    base = str(target_dir) if target_dir else usage_dir()
+    return os.path.join(base, CATALOG_DRIFT_FILE_NAME)
+
+
+def load_catalog_drift(target_dir=None):
+    """读取 catalog_drift.json；缺失或损坏时安全返回空字典，绝不抛异常。"""
+    path = catalog_drift_path(target_dir)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_catalog_drift(data, target_dir=None):
+    path = catalog_drift_path(target_dir)
+    tmp = None
+    try:
+        parent = os.path.dirname(path) or "."
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=parent,
+            prefix=".catalog_drift.", suffix=".tmp", delete=False,
+        ) as fh:
+            tmp = fh.name
+            json.dump(_jsonable(data), fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+        tmp = None
+        return True
+    except Exception as exc:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        try:
+            sys.stderr.write("[tasks] catalog_drift 落盘失败: %s\n" % _scrub_catalog_error(exc, 160))
+            sys.stderr.flush()
+        except Exception:
+            pass
+        return False
+
+
+def _remote_poll_interval_seconds():
+    raw = os.environ.get(ENV_REMOTE_CATALOG_POLL_HOURS)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_REMOTE_CATALOG_POLL_HOURS * 3600.0
+    try:
+        hours = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_REMOTE_CATALOG_POLL_HOURS * 3600.0
+    if not math.isfinite(hours):
+        return DEFAULT_REMOTE_CATALOG_POLL_HOURS * 3600.0
+    if hours <= 0:
+        return 0.0
+    return hours * 3600.0
+
+
+def _extract_model_key(item):
+    if not isinstance(item, dict):
+        return ""
+    return str(item.get("upstream_key") or item.get("name")
+               or item.get("model_name") or item.get("id") or "").strip()
+
+
+def _extract_model_rate(item):
+    if not isinstance(item, dict):
+        return None
+    rate = item.get("consumption_rate")
+    if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate == rate and rate < float("inf"):
+        return round(float(rate), 6)
+    feats = item.get("features")
+    if isinstance(feats, str) and feats.strip():
+        try:
+            feats = json.loads(feats)
+        except Exception:
+            feats = None
+    if isinstance(feats, dict):
+        cr = feats.get("consumption_rate")
+        data = cr.get("data") if isinstance(cr, dict) else None
+        r = data.get("rate") if isinstance(data, dict) else None
+        if isinstance(r, (int, float)) and not isinstance(r, bool) and r == r and r < float("inf"):
+            return round(float(r), 6)
+    pf = item.get("price_factor")
+    if isinstance(pf, (int, float)) and not isinstance(pf, bool) and pf == pf and pf < float("inf"):
+        return round(float(pf), 6)
+    return None
+
+
+def _compute_catalog_drift(remote_items, snapshot_items, realm="cn",
+                           source="fetch_remote_models", error="", fetched_at=None):
+    remote_map = {}
+    for item in (remote_items or []):
+        key = _extract_model_key(item)
+        if not key or key in remote_map:
+            continue
+        remote_map[key] = {
+            "key": key,
+            "display_name": str(item.get("display_name") or key)[:120],
+            "rate": _extract_model_rate(item),
+        }
+    snap_map = {}
+    for item in (snapshot_items or []):
+        key = _extract_model_key(item)
+        if not key or key in snap_map:
+            continue
+        snap_map[key] = {
+            "key": key,
+            "display_name": str(item.get("display_name") or key)[:120],
+            "rate": _extract_model_rate(item),
+        }
+    added = sorted(k for k in remote_map if k not in snap_map)
+    removed = sorted(k for k in snap_map if k not in remote_map)
+    rate_changed = []
+    for key in sorted(k for k in remote_map if k in snap_map):
+        old_r = snap_map[key]["rate"]
+        new_r = remote_map[key]["rate"]
+        if old_r is not None and new_r is not None and abs(new_r - old_r) > 1e-9:
+            rate_changed.append({
+                "key": key,
+                "display_name": remote_map[key]["display_name"],
+                "old": old_r,
+                "new": new_r,
+            })
+    ts = float(fetched_at if fetched_at is not None else time.time())
+    clean_err = _scrub(error, 160) if error else ""
+    return {
+        "realm": str(realm),
+        "source": str(source or ""),
+        "fetched_at": ts,
+        "added": added,
+        "removed": removed,
+        "rate_changed": rate_changed,
+        "remote_count": len(remote_map),
+        "snapshot_count": len(snap_map),
+        "error": clean_err,
+    }
+
+
+def _poll_remote_catalog_drift(accounts_list, client, catalog, force=False, logs=None):
+    """低频只读检测 CN 远端目录漂移并原子落盘 usage/catalog_drift.json。
+    严格跳过 intl（model_list_supported=False），绝不修改快照或将 catalog_only 模型投入推理。
+    """
+    interval = _remote_poll_interval_seconds()
+    if interval <= 0:
+        return None
+    cn_account = next((a for a in accounts_list
+                       if str(getattr(a, "realm", "cn") or "cn") == "cn"
+                       and _access_token(a)), None)
+    if cn_account is None:
+        return None
+    fetch_remote = getattr(client, "fetch_remote_models", None) if client else None
+    if not callable(fetch_remote):
+        return None
+    existing = load_catalog_drift()
+    prev_fetched = existing.get("fetched_at")
+    if isinstance(prev_fetched, bool) or not isinstance(prev_fetched, (int, float)) or not math.isfinite(prev_fetched):
+        prev_fetched = None
+    prev_attempt = existing.get("last_attempt_at")
+    if isinstance(prev_attempt, bool) or not isinstance(prev_attempt, (int, float)) or not math.isfinite(prev_attempt):
+        prev_attempt = None
+    last_poll = max(float(prev_fetched or 0.0), float(prev_attempt or 0.0))
+    now = time.time()
+    if not force and last_poll > 0 and (now - last_poll) < interval:
+        return existing
+    snap_models = []
+    err_msg = ""
+    if catalog is None:
+        err_msg = "本地模型快照不可用"
+    else:
+        try:
+            snap_models = list(catalog.models_for_realm("cn") or [])
+        except Exception as exc:
+            err_msg = "本地模型快照读取失败: %s" % _scrub_catalog_error(exc, 100)
+    remote_items = []
+    if not err_msg:
+        try:
+            payload = fetch_remote(cn_account, "cn")
+            if isinstance(payload, list):
+                remote_items = payload
+            elif isinstance(payload, dict):
+                remote_items = payload.get("models") or payload.get("data") or []
+            else:
+                err_msg = "远端模型目录结构异常"
+        except Exception as exc:
+            err_msg = _scrub_catalog_error(exc, 160)
+    if err_msg:
+        # 失败时保留上次成功 fetched_at 与 diff，仅更新 last_attempt_at 用于冷却退避
+        drift = {
+            "realm": "cn",
+            "source": "fetch_remote_models",
+            "fetched_at": prev_fetched,
+            "last_attempt_at": now,
+            "added": list(existing.get("added") or []),
+            "removed": list(existing.get("removed") or []),
+            "rate_changed": list(existing.get("rate_changed") or []),
+            "remote_count": int(existing.get("remote_count") or 0),
+            "snapshot_count": len(snap_models) if snap_models else int(existing.get("snapshot_count") or 0),
+            "error": err_msg,
+        }
+    else:
+        drift = _compute_catalog_drift(
+            remote_items, snap_models, realm="cn",
+            source="fetch_remote_models", error="", fetched_at=now,
+        )
+        drift["last_attempt_at"] = now
+    _save_catalog_drift(drift)
+    if isinstance(logs, list):
+        if drift["error"]:
+            logs.append("— [cn] 远端目录漂移检测跳过：%s" % drift["error"])
+        elif drift["added"] or drift["removed"] or drift["rate_changed"]:
+            logs.append(
+                "! [cn] 远端目录变化：新增 %d / 移除 %d / 倍率变化 %d（未自动启用，保持隔离）"
+                % (len(drift["added"]), len(drift["removed"]), len(drift["rate_changed"]))
+            )
+    return drift
+
+
+def task_catalog_refresh(pool=None, accounts=None, trigger="manual", force=False):
     started = time.time()
     accounts_list = list(_iter_accounts(pool, accounts))
     realms = sorted({str(getattr(a, "realm", "cn") or "cn")
@@ -1891,6 +2131,17 @@ def task_catalog_refresh(pool=None, accounts=None, trigger="manual"):
                         % (realm, error))
         if not ok:
             logs.append("! [%s] 模型目录刷新失败：%s" % (realm, error or "无数据"))
+    drift = _poll_remote_catalog_drift(
+        accounts_list, client, catalog, force=force, logs=logs,
+    )
+    if drift is not None and "cn" in results:
+        results["cn"]["drift"] = {
+            "added": len(drift.get("added") or []),
+            "removed": len(drift.get("removed") or []),
+            "rate_changed": len(drift.get("rate_changed") or []),
+            "fetched_at": drift.get("fetched_at"),
+            "error": drift.get("error") or "",
+        }
     summary_parts = ["%s：上游 %d / 快照 %d"
                      % (realm, item["live_count"], item["snapshot_count"])
                      for realm, item in sorted(results.items())]
