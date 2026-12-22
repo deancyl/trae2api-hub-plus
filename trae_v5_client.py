@@ -80,6 +80,18 @@ def clear_agent_type_cache():
         _V5_AGENT_TYPE_CACHE.clear()
 
 
+_V5_ALLOWED_AGENT_TYPES = frozenset(("solo_agent_lite", "solo_agent_remote", "solo_coder"))
+
+# Verified CN non-solo_agent models (closed-loop tested on v5/generate with
+# plain chat + multi-turn custom MCP tool_call -> tool_results).
+_V5_MODEL_AGENT_TYPE_DEFAULTS = {
+    "Doubao-Seed-2.1-Pro": "solo_agent_lite",
+    "minimax-m2.7": "solo_coder",
+    "qwen-3.6-plus": "solo_coder",
+    "qwen-3.7-plus": "solo_agent_lite",
+}
+
+
 def resolve_v5_agent_type(model_key, remote_agent_models=None):
     """Resolve v5 agent_type dynamically from runtime cache -> live catalog -> built-in defaults."""
     key = str(model_key or "").strip()
@@ -91,12 +103,12 @@ def resolve_v5_agent_type(model_key, remote_agent_models=None):
         return "solo_agent_remote"
     if key in _V5_REMOTE_AGENT_MODELS:
         return "solo_agent_remote"
-    return "solo_agent_lite"
+    return _V5_MODEL_AGENT_TYPE_DEFAULTS.get(key, "solo_agent_lite")
 
 
 def _remember_v5_agent_type(model_key, agent_type):
     key = str(model_key or "").strip()
-    if key and agent_type in ("solo_agent_lite", "solo_agent_remote"):
+    if key and agent_type in _V5_ALLOWED_AGENT_TYPES:
         with _V5_AGENT_TYPE_LOCK:
             _V5_AGENT_TYPE_CACHE[key] = agent_type
 

@@ -794,7 +794,7 @@ def test_catalog():
     if not callable(payload_fn):
         skip("catalog_payload 快照口径", "catalog_payload 未交付（natie / task-4）")
     else:
-        for realm, expected in (("cn", 24), ("intl", 10)):
+        for realm, expected in (("cn", len(models_for("cn"))), ("intl", 10)):
             try:
                 payload = payload_fn(realm)
             except Exception as exc:               # noqa: BLE001
@@ -802,7 +802,8 @@ def test_catalog():
                 check("[%s] catalog_payload 可调用" % realm, False, exc)
             rows = payload.get("data") or []
             check("[%s] 快照口径 %d 条（离线确定）" % (realm, expected),
-                  payload.get("count") == expected and len(rows) == expected,
+                  expected >= (24 if realm == "cn" else 10)
+                  and payload.get("count") == expected and len(rows) == expected,
                   (payload.get("count"), len(rows)))
             check("[%s] payload 带 catalog_source" % realm,
                   bool(payload.get("catalog_source")), payload.get("catalog_source"))

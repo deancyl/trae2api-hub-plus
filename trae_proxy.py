@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.15.0"
+VERSION = "1.15.1"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -105,12 +105,16 @@ SOLO_MODEL_ALIASES = {
     "Kimi-K3.1-Pro-Highspeed": "kimi-k3.1-pro-highspeed",
     "Kuka-T": "Kuka-T",
     "MiMo-V2.6-Flash": "mimo-v2.6-flash", "MiMo-V2.6-Pro": "mimo-v2.6-pro",
+    "MiniMax-M2.7": "minimax-m2.7",
     "MiniMax-M3": "minimax-m3",
     "MiniMax-M3.1-Flash": "minimax-m3.1-flash",
     "MiniMax-M4": "minimax-m4",
     "MiniMax-M4-Highspeed": "minimax-m4-highspeed",
+    "Qwen3.6-Plus": "qwen-3.6-plus",
+    "Qwen3.7-Plus": "qwen-3.7-plus",
     "Qwen3.8-Flash": "qwen3.8-flash", "Qwen3.8-Max": "qwen3.8-max",
     "Qwen4-Max": "qwen4-max",
+    "Seed-2.1-Pro": "Doubao-Seed-2.1-Pro",
     "Seed-2.1-Pro-0915": "Doubao-Seed-2.1-Pro",
     "Seed-2.1-Turbo": "Doubao-Seed-2.1-Turbo",
     "Seed-Evolving": "Doubao-Seed-Evolving",
@@ -162,14 +166,15 @@ def _sync_dynamic_solo_models():
     except Exception:
         return 0
     added = 0
+    verified_extra = getattr(trae_catalog, "CN_VERIFIED_EXTRA_CHAT_KEYS", ())
     for m in rows:
         if not isinstance(m, dict):
             continue
         groups = set(m.get("groups") or ())
-        if not (groups & {"solo_agent", "solo_agent_remote", "solo_work_lite", "solo_work_remote"}):
-            continue
         key = str(m.get("upstream_key") or m.get("key") or m.get("name") or "").strip()
         if not key:
+            continue
+        if not (groups & {"solo_agent", "solo_agent_remote", "solo_work_lite", "solo_work_remote"}) and key not in verified_extra:
             continue
         dname = str(m.get("display_name") or key).strip()
         if dname not in SOLO_MODEL_ALIASES:
@@ -7756,6 +7761,22 @@ def _open_solo_chat_fallback(account, payload, model_key, session_key=None, time
     return _open_solo_chat(account, body_bytes, timeout)
 
 
+def _cn_supports_max_mode(meta):
+    """Return True only when a CN model enables max_mode and advertises a real max window > dev."""
+    if not isinstance(meta, dict) or not meta.get("max_mode"):
+        return False
+    cwt = meta.get("context_window_tokens")
+    if isinstance(cwt, dict):
+        try:
+            dev_tok = int(cwt.get("dev") or 0)
+            max_tok = int(cwt.get("max") or 0)
+        except (TypeError, ValueError):
+            return False
+        if max_tok <= 0 or (dev_tok > 0 and max_tok <= dev_tok):
+            return False
+    return True
+
+
 def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
     """Open CN SOLO upstream via native v5/generate (primary) with automatic v3 fallback."""
     trae_accounts.ensure_personal_account(account)
@@ -7796,7 +7817,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
             )
 
         _cn_meta = catalog_meta_for(model_key or display_name, "cn") or {}
-        _cn_use_max = bool(_cn_meta.get("max_mode"))
+        _cn_use_max = _cn_supports_max_mode(_cn_meta)
 
         # 1. Primary: /api/agent/v5/generate (skipped briefly while in 5xx cooldown,
         #    and bypassed when remote-only CN models carry tools because Trae CN v5

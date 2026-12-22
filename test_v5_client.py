@@ -3634,6 +3634,68 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
                     self.assertTrue(a1.ready(model="gpt-4o"), (use_tc, raw_body))
                     self.assertTrue(a2.ready(model="gpt-4o"), (use_tc, raw_body))
 
+    def test_cn_verified_extra_builder_models_enabled_and_unknown_isolated(self):
+        """Verified CN builder/solo_coder models route via v5 while unknown models stay catalog_only."""
+        import trae_catalog as cat
+        V5.clear_agent_type_cache()
+        expected = {
+            "Doubao-Seed-2.1-Pro": ("Seed-2.1-Pro", "solo_agent_lite"),
+            "minimax-m2.7": ("MiniMax-M2.7", "solo_coder"),
+            "qwen-3.6-plus": ("Qwen3.6-Plus", "solo_coder"),
+            "qwen-3.7-plus": ("Qwen3.7-Plus", "solo_agent_lite"),
+        }
+        # 1. Agent-type defaults & cache allowlist
+        for key, (_disp, atype) in expected.items():
+            self.assertEqual(V5.resolve_v5_agent_type(key), atype, key)
+        V5._remember_v5_agent_type("future-coder-model", "solo_coder")
+        self.assertEqual(V5.resolve_v5_agent_type("future-coder-model"), "solo_coder")
+        V5._remember_v5_agent_type("future-bad-agent", "unsupported_agent")
+        self.assertEqual(V5.resolve_v5_agent_type("future-bad-agent"), "solo_agent_lite")
+        V5.clear_agent_type_cache()
+
+        # 2. Included in CN models_for_realm & SOLO routing without entering SOLO_AGENT_ONLY
+        cn_keys = {m["upstream_key"] for m in cat.models_for_realm("cn")}
+        for key, (disp, _atype) in expected.items():
+            self.assertIn(key, cn_keys)
+            self.assertEqual(P._routed_solo_key(key), key)
+            self.assertEqual(P._routed_solo_key(disp), key)
+            self.assertNotIn(key, P.SOLO_AGENT_ONLY)
+        self.assertEqual(P._routed_solo_key("Seed-2.1-Pro-0915"), "Doubao-Seed-2.1-Pro")
+
+        # 3. _merge_dynamic clears catalog_only for the 4 verified models, keeps unknown isolated
+        live_items = [
+            {"name": key, "display_name": disp, "status": True, "selectable": True}
+            for key, (disp, _atype) in expected.items()
+        ] + [
+            {"name": "truly-unknown-future-model", "display_name": "Unknown", "status": True, "selectable": True}
+        ]
+        merged = {e["upstream_key"]: e for e in cat._merge_dynamic("cn", live_items, "live")}
+        for key in expected:
+            self.assertFalse(merged[key]["catalog_only"], key)
+            self.assertTrue(merged[key]["transport_known"], key)
+            self.assertTrue(merged[key]["available"], key)
+            with mock.patch.object(P, "model_availability", return_value=True):
+                entry = P.model_entry(key, merged[key], realm="cn")
+            self.assertTrue(entry["available"], key)
+            self.assertFalse(entry.get("catalog_only", False), key)
+            self.assertEqual(entry.get("access"), "solo", key)
+            self.assertNotIn("disabled_reason", entry, key)
+
+        unk = merged["truly-unknown-future-model"]
+        self.assertTrue(unk["catalog_only"])
+        self.assertFalse(unk["transport_known"])
+        self.assertFalse(unk["available"])
+
+        # 4. _cn_supports_max_mode prevents fake max_mode (max<=dev or missing max) from requesting __max
+        self.assertFalse(P._cn_supports_max_mode(merged["qwen-3.6-plus"]))
+        self.assertFalse(P._cn_supports_max_mode(merged["minimax-m2.7"]))
+        self.assertFalse(P._cn_supports_max_mode(merged["qwen-3.7-plus"]))
+        self.assertFalse(P._cn_supports_max_mode(merged["Doubao-Seed-2.1-Pro"]))
+        self.assertTrue(P._cn_supports_max_mode({"max_mode": True, "context_window_tokens": {"dev": 350000, "max": 1000000}}))
+        self.assertTrue(P._cn_supports_max_mode({"max_mode": True, "context_window_tokens": {"dev": 256000, "max": 1000000}}))
+        self.assertTrue(P._cn_supports_max_mode({"max_mode": True}))
+        self.assertFalse(P._cn_supports_max_mode({"max_mode": True, "context_window_tokens": {"dev": 200000, "max": 0}}))
+
 
 if __name__ == "__main__":
     unittest.main()

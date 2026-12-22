@@ -1,3 +1,27 @@
+## [1.15.1] - 2026-12-22
+
+### 新增与修复：开放 4 个实测可用 CN 模型并拦截虚假 `max_mode` 引发的 `__max` 502 报错
+
+**白话总结**：
+1. **之前提示“没有已知推理通道”的 4 个模型，其实都能用**：`Seed-2.1-Pro`（`Doubao-Seed-2.1-Pro`）、`MiniMax-M2.7`（`minimax-m2.7`）、`Qwen3.6-Plus`（`qwen-3.6-plus`）、`Qwen3.7-Plus`（`qwen-3.7-plus`）之前只是因为归属在 `agent` / `solo_coder` 分组，被默认过滤拦在门外。这次逐个跑完纯对话 + 两轮自定义工具（`tool_call -> tool_results`）闭环实测后确认全部跑在各自真实模型、无静默回退，现已正式开放进 `/v1/models` 与 Codex / OpenCode 路由（真正未知的新模型依然严格隔离为 `catalog_only`）。
+2. **顺手抓出并修好一个导致 `Qwen3.6-Plus` 报 `502` 的隐蔽坑**：部分旧模型在客户端快照里标了 `max_mode: true`，但实际上根本没有比常规窗口更大的 `max` 档位（例如 `Qwen3.6-Plus` 只有 `dev=200000`、`MiniMax-M2.7` 的 `dev` 和 `max` 都是 `200000`）。以前网关会照发 `mode_type=2`，导致 `Qwen3.6-Plus` 上游报 `4001 strategy: &{__max}`（502），也让 `MiniMax-M2.7` 多吐出 `<think>`。现在只有在确实存在 `max > dev` 的更大窗口时才会启用 Max 模式，一并规避 `qwen-3.5` 等同类旧模型的同类问题。
+
+**技术细节**：
+1. **放行 `solo_coder` 通道与 4 个已验证 CN 模型映射（`trae_v5_client.py` / `trae_catalog.py` / `trae_proxy.py`）**：
+   - `trae_v5_client.py`：新增 `_V5_ALLOWED_AGENT_TYPES = frozenset(("solo_agent_lite", "solo_agent_remote", "solo_coder"))` 与 `_V5_MODEL_AGENT_TYPE_DEFAULTS`（`minimax-m2.7` / `qwen-3.6-plus` → `solo_coder`；`Doubao-Seed-2.1-Pro` / `qwen-3.7-plus` → `solo_agent_lite`），更新 `resolve_v5_agent_type()` 与 `_remember_v5_agent_type()`；
+   - `trae_catalog.py`：新增 `CN_VERIFIED_EXTRA_CHAT_KEYS`，在 `models_for_realm("cn")` 中显式纳入上述 4 个已验证 `upstream_key`，不改动 `trae_catalog_cn.json` 快照，且不改变未知远端模型在 `_merge_dynamic()` 中的 `catalog_only=True` 隔离不变量；
+   - `trae_proxy.py`：`SOLO_MODEL_ALIASES` 补齐 `Seed-2.1-Pro`、`MiniMax-M2.7`、`Qwen3.6-Plus`、`Qwen3.7-Plus`（保留原有 `Seed-2.1-Pro-0915`），并在 `_sync_dynamic_solo_models()` 纳入 `CN_VERIFIED_EXTRA_CHAT_KEYS`（不误加入 `SOLO_AGENT_ONLY`）。
+2. **修复 CN 虚假 `max_mode` 误发 `mode_type=2`（`trae_proxy.py`）**：
+   - 新增 `_cn_supports_max_mode(meta)`：仅当 `meta["max_mode"]` 为真且若存在 `context_window_tokens` 字典时满足 `max > 0` 且（`dev <= 0` 或 `max > dev`）才返回 `True`；替换 `_open_solo_upstream()` 中原有的 `bool(_cn_meta.get("max_mode"))`，保留全部 1M 真 Max 模型（`max=1000000 > dev`）行为不变，排除 `qwen-3.6-plus`、`qwen-3.5`、`minimax-m2.7` 等 11 个无真 Max 档位的旧模型。
+3. **测试与基线（`test_v5_client.py` / `_test_trae.py`）**：
+   - `test_v5_client.py` 新增 `test_cn_verified_extra_builder_models_enabled_and_unknown_isolated`，覆盖 4 模型 `agent_type` 默认映射、`solo_coder` 缓存白名单、`_routed_solo_key()` 与 `SOLO_AGENT_ONLY` 隔离、`_merge_dynamic()` 中已验证放行 vs 未知模型 `catalog_only=True` 隔离，以及 `_cn_supports_max_mode()` 边界用例；
+   - `_test_trae.py` 将硬编码 `("cn", 24)` 改为 `len(models_for("cn"))`（断言 `>= 24` 且与 `catalog_payload()` 严格一致），兼容新增模型及离线快照变化。
+
+**验证**：
+- 单元测试：`test_v5_client.py`（**100/100 PASS**）、`test_live_catalog.py` + `test_protocol_drift.py` + `test_issue_solo_groups.py` + `test_v5_client.py`（**156/156 PASS**）、`test_issue_solo.py`（**52/52 PASS**）、`_test_trae.py`（**253/253 PASS**）、`test_model_refresh.py` + `test_agent_opencode.py`（**23/23 PASS**）、`scripts/check_clean_checkout.py` **PASS**；
+- 上游直连闭环实测（`V5SessionStore` + `build_v5_request` + `iter_v5_deltas`）：4/4 模型均通过纯对话与 `get_weather` 两轮 `tool_call -> tool_results` 续接，`metadata.model` 确认为各自真实模型（`*__dev`），无静默回退；顺带确认 4 组 Turn 1 / Turn 2 原始 `token_usage` 中 `cache_read_input_tokens` 均由上游返回 `0`；
+- 线上网关冒烟（`http://127.0.0.1:8791`）：`GET /health` → `200 OK`、`GET /diagnostics/drift`（未登录）→ `401`、`GET /v1/models` → `200 OK`（共 `29` 个模型）；`POST /v1/chat/completions` 对 `Seed-2.1-Pro`（`2.39s`）、`MiniMax-M2.7`（`7.13s`，无 `<think>` 泄漏）、`Qwen3.6-Plus`（`1.58s`）、`Qwen3.7-Plus`（`2.57s`）均返回 `HTTP 200`；`Qwen3.6-Plus` 两轮工具闭环 `Turn 1 tool_calls -> Turn 2 stop` 准确回复 `17 °C` / `Sunny（晴）`。
+
 ## [1.15.0] - 2026-12-22
 
 ### 升级：全链路人民币计价修复、Codex/OpenCode 配置兼容根治、CN 指纹零网络热更新与协议漂移只读巡检

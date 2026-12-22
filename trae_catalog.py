@@ -494,9 +494,24 @@ def all_models(realm):
     return list(load_snapshot(realm).get("models") or ())
 
 
+# Verified working CN non-solo_agent models (closed-loop tested on v5/generate
+# with plain chat + multi-turn custom MCP tool_call -> tool_results).
+# Truly unknown remote models remain strictly isolated as catalog_only.
+CN_VERIFIED_EXTRA_CHAT_KEYS = frozenset((
+    "Doubao-Seed-2.1-Pro",
+    "minimax-m2.7",
+    "qwen-3.6-plus",
+    "qwen-3.7-plus",
+))
+
+
 def models_for_realm(realm):
-    """该区 **chat 面** 条目（/v1/models 用）：国际版 10 / 国内版 20（实测）。"""
-    return [m for m in all_models(realm) if m.get("chat")]
+    """该区 **chat 面** 条目（/v1/models 用）：国际版 10 / 国内版 20+（含已实测开放的非 solo_agent 模型）。"""
+    norm = normalize_realm(realm)
+    return [
+        m for m in all_models(norm)
+        if m.get("chat") or (norm == "cn" and m.get("upstream_key") in CN_VERIFIED_EXTRA_CHAT_KEYS)
+    ]
 
 
 def display_names(realm):
