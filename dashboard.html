@@ -3721,7 +3721,7 @@ input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,input
     </div>
     <p class="hint" style="margin:-2px 0 10px;line-height:1.6">
       「上下文设置」是<strong>本地 UTF-8 估算的保守预算</strong>：只影响网关侧输入预算，<strong>不截断历史消息</strong>，
-      也<strong>不等于解锁上游官方最大窗口</strong>。选中值按模型目录所属区域保存与校验。
+      也<strong>不等于解锁上游官方最大窗口</strong>，且<strong>不影响上游 429 / 频控限制</strong>（调大上下文无法缓解上游限流）。选中值按模型目录所属区域保存与校验。
     </p>
     <div style="overflow-x:auto">
       <table id="modelsTable">
@@ -6176,7 +6176,7 @@ function renderAvailableModels(){
             + esc(l) + '</option>').join('')
         + '</select>'
         + '<div class="hint" style="font-size:10px;line-height:1.35;margin-top:3px;max-width:150px">'
-        + '本地 UTF-8 保守预算 · 不截断历史 · 非官方最大窗口</div>'
+        + '本地 UTF-8 保守预算 · 不截断历史 · 不影响上游 429</div>'
       : '<span style="color:var(--dim)">—</span>';
     return '<tr>'
       + '<td style="text-align:left">' + idLines.join('') + '</td>'
@@ -8011,7 +8011,7 @@ function resolveContextSelection(model, storedMap){
   return '';
 }
 function contextBudgetNote(){
-  return '本地 UTF-8 估算的保守预算：不截断历史，也不等于解锁上游官方最大窗口';
+  return '本地 UTF-8 估算的保守预算：不截断历史，不等于解锁上游官方最大窗口，也不影响上游 429 / 频控限制';
 }
 /* END-CONTEXT-CONTRACT */
 
@@ -9009,7 +9009,7 @@ async function saveModelContext(model, label){
     });
     renderAvailableModels();
     toast(label
-      ? ('上下文预算已设为 ' + label + '（本地 UTF-8 保守估算，不截断历史；新请求起生效）')
+      ? ('上下文预算已设为 ' + label + '（本地 UTF-8 保守估算，不截断历史，不影响上游 429；新请求起生效）')
       : '已恢复官方默认上下文', 'ok');
   }catch(e){ toast('保存失败: ' + formatApiError(e, '保存失败'), 'bad'); }
 }

@@ -1009,6 +1009,15 @@ class RefreshPayload(dict):
         return dict(self)
 
 
+def channel_cooldown_key(model, channel):
+    """Build a normalized runtime cooldown key isolated to one upstream transport channel."""
+    ch = str(channel or "").strip().lower()
+    m = str(model or "").strip().lower()
+    if not ch or not m:
+        return ""
+    return "%s::channel:%s" % (m, ch)
+
+
 class Account(object):
     """一个 Trae 账号（跨 CN / INTL 同构）。
 
@@ -1439,6 +1448,15 @@ class Account(object):
             return False
         return self.model_cooldowns.get(str(model), 0.0) > (now or _now())
 
+    def channel_cooldown_left(self, model, channel, now=None):
+        key = channel_cooldown_key(model, channel)
+        if not key:
+            return 0.0
+        return max(0.0, self.model_cooldowns.get(key, 0.0) - (now or _now()))
+
+    def is_channel_cooled(self, model, channel, now=None):
+        return self.channel_cooldown_left(model, channel, now=now) > 0.0
+
     def in_cooldown(self, now=None):
         now = now or _now()
         return self.cooldown_until > now or self.breaker_until > now
@@ -1479,7 +1497,7 @@ class Account(object):
         return True
 
     # -- 失败治理 --------------------------------------------------------
-    def note_success(self, model=None):
+    def note_success(self, model=None, channel=None):
         changed = bool(self.fails or self.last_error or self.cooldown_until
                        or self.breaker_until or self.last_error_at)
         self.fails = 0
@@ -1489,13 +1507,17 @@ class Account(object):
         self.breaker_until = 0.0
         self.last_ok_at = int(_now())
         if model:
-            self.model_cooldowns.pop(str(model), None)
+            ch_key = channel_cooldown_key(model, channel)
+            if ch_key:
+                self.model_cooldowns.pop(ch_key, None)
+            else:
+                self.model_cooldowns.pop(str(model), None)
         if changed:
             self.save()
         return True
 
     def note_error(self, message, code=None, model=None, cooldown=None,
-                   breaker=None, persist=True):
+                   breaker=None, persist=True, channel=None):
         """记一次失败并给出冷却/熔断窗口（返回本次冷却秒数）。
 
         code 约定（.team/PROTOCOL.md 第六节）：1001 鉴权 / 4015 上游拒绝 /
@@ -1507,6 +1529,7 @@ class Account(object):
         self.last_error = msg
         self.last_error_at = int(now)
         code = int(code) if str(code or "").strip().isdigit() else code
+        ch_key = channel_cooldown_key(model, channel) if (model and channel) else ""
 
         if code in (1001, 401, 403):
             window = float(breaker if breaker is not None else BREAKER_AUTH)
@@ -1519,7 +1542,10 @@ class Account(object):
             seconds = window
         elif code == 429:
             window = float(cooldown if cooldown is not None else COOLDOWN_RATE)
-            if model:
+            if ch_key:
+                self.model_cooldowns[ch_key] = max(
+                    self.model_cooldowns.get(ch_key, 0.0), now + window)
+            elif model:
                 self.model_cooldowns[str(model)] = max(
                     self.model_cooldowns.get(str(model), 0.0), now + window)
             else:
@@ -1535,9 +1561,12 @@ class Account(object):
             else:
                 window = min(COOLDOWN_CAP, COOLDOWN_BASE * (2 ** min(self.fails - 1, 5)))
             if window > 0:          # cooldown=0：只记错误时间（刷新退避用），不冻结
-                # 模型级瞬时错误/限流仅隔离对应模型，避免单号池一个模型抖动连带把所有其他模型锁成 503；
+                # 模型级/通道级瞬时错误/限流仅隔离对应维度，避免单号池一个模型或通道抖动连带锁成 503；
                 # 账号级配额耗尽（4008）或未指定模型时仍走全局冷却。
-                if model and code != 4008:
+                if ch_key and code != 4008:
+                    self.model_cooldowns[ch_key] = max(
+                        self.model_cooldowns.get(ch_key, 0.0), now + window)
+                elif model and code != 4008:
                     self.model_cooldowns[str(model)] = max(
                         self.model_cooldowns.get(str(model), 0.0), now + window)
                 else:

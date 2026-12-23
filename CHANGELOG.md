@@ -1,3 +1,38 @@
+## [1.15.3] - 2026-12-23
+
+### 修复与观测增强：隔离 `v3/llm_utils_chat` 通道冷却、补齐 `4011` 的 `Retry-After`、延迟销毁会话与增强错误日志
+
+**白话总结**：
+1. **彻底查清 `01a2a1af`（上海退休金测算表）和分支重跑 `01a2a1d0` 的 `429` 根因**：不是上下文太长，也不是单个模型抽风，而是 **Trae 官方旧接口 `v3/llm_utils_chat` 目前对所有模型、纯文本和图片请求统一返回 `Trae 4011` 限流**；与此同时，主通道 `v3/create_agent_task` 一直 100% 健康（同一会话连续 53 轮纯文本/工具调用 0 错误）。
+2. **不让看图/旧通道限流拖死纯文本对话**：以前只要带图回合撞上 `v3/llm_utils_chat` 的 `4011`，网关就会把整个模型锁死 60 秒，连健康的纯文本回合一起拒掉；现在改为**按通道独立冷却**，看图通道限流不再误杀主文本通道。
+3. **补齐 `Retry-After` 响应头并停止“没成功就提前清会话”**：此前 `4011` 返回的 HTTP `429` 缺少 `Retry-After`，导致 Codex 间隔十几毫秒就疯狂重发大 PNG 并迅速撞光重试次数；同时也不会在带图请求失败前白白销毁健康会话状态。
+4. **错误日志和看板提示更透明**：新增失败记录会写入 `engine` / `provider_code` / `has_images` / `image_bytes`，看板「上下文设置」旁明确标注**不影响上游 `429` / 频控限制**，防止被误解为调大到 `1M` 就能缓解限流。
+
+**技术细节**：
+1. **`trae_accounts.py`**：
+   - 新增 `channel_cooldown_key(model, channel)`（归一化小写 `"{model}::channel:{channel}"`，仍归属运行期不落盘的 `model_cooldowns`），以及 `Account.channel_cooldown_left()` / `Account.is_channel_cooled()`。
+   - `Account.note_error(..., channel=None)` 与 `note_success(..., channel=None)` 在指定通道且非账号级致命/配额/风控码（`4008`/`4015`/`4019`/`1001`/`401`/`403`）时仅读写通道复合键，不污染裸 `model` 键。
+2. **`trae_proxy.py`**：
+   - `VERSION` 升至 `1.15.3`。
+   - `ProviderRateLimit` 支持可选 `detail` / `channel` / `retry_after`，在 `channel == "v3_llm_utils"` 时返回明确提示（指明旧带图/回退通道限流，健康主通道未受冷却）。
+   - `record_error()` 支持可选关键字 `engine`、`provider_code`、`has_images`、`image_bytes`（旧调用不传时不新增键，保持向后兼容），并在 `/v1/responses`、`/v1/chat/completions`、`/v1/messages` 与 SOLO 流式/非流式路径透传。
+   - `_open_solo_upstream()` 为返回值挂载 `_trae_channel`（`v5` / `v3_agent` / `v3_llm_utils`），在调用 `v3/llm_utils_chat` 前先检查通道冷却并快速返回带 `retry_after` 的 `ProviderRateLimit`；将 `invalidate_v5_session()` 延迟至 `_trae_invalidate_cb`，仅在 `_solo_deltas()` 收到首个非错误内容/工具帧后执行一次。
+   - `_solo_deltas()` 与 `iter_inner_sse()` 抛出 `TerminalProviderError` 时保留 `_trae_channel`；`_note_provider_terminal()` 与 `_handle_envelope_account_cooldown()` 透传 `channel`。
+   - 新增 `Handler._terminal_provider_json()`：所有 HTTP `429` `TerminalProviderError`（含 `4011`）统一补齐 `Retry-After` 响应头与 `error.retry_after` 字段。
+3. **`dashboard.html`**：在 4 处「本地 UTF-8 保守预算」文案中明确补充不影响上游 `429` / 频控限制。
+4. **`test_channel_cooldown.py` / `test_issue_solo_groups.py`**：新增 5 项回归单测并同步版本断言至 `1.15.3`。
+
+**实测验证结果**：
+- **Phase 0 实网单次探针（Codex 空闲期间）**：
+  - `v3/llm_utils_chat`：`deepseek-v4.1-flash-1214` 纯文本 (`563ms`)、32×32 PNG (`311ms`)、`deepseek-v4.1-flash` 32×32 PNG (`375ms`)、`MiniMax-M4` 纯文本 (`468ms`) 全部返回 HTTP 200 + `event:error {"code":4011}`。
+  - `v3/create_agent_task`：`deepseek-v4.1-flash-1214` 纯文本紧接其后 **1 秒**返回 `HTTP 200 task_created` (`1717ms`)。
+- **自动化回归与实机验证**：
+  - `py -3 -m unittest test_channel_cooldown`：**6/6 PASS**（`TemporaryDirectory` 隔离，未污染真实 `accounts/` 目录）
+  - `py -3 -m unittest test_v5_client test_issue_solo_groups test_issue_solo_images test_issue_empty_cooldown test_protocol_drift`：**168/168 PASS**
+  - `py -3 _test_trae.py`：**253/253 PASS**
+  - `node --check dashboard-v3.js`：**OK**；`node test_issue_dashboard.js`：**55/55 PASS**；`node test_oauth_dashboard.js`：**29/29 PASS**
+  - 实机重启探针：`GET http://127.0.0.1:8791/health` → **HTTP 200**（`version="1.15.3"`, `accounts=1`, `accounts_ready=1`）；未登录 `GET /diagnostics/drift` → **HTTP 401**
+
 ## [1.15.2] - 2026-12-23
 
 ### 优化与修复：修复 `v3` 长任务截断失忆、统一首→次轮缓存前缀、补充商业缓存对账与图片路由回归验证

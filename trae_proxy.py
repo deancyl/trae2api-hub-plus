@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.15.2"
+VERSION = "1.15.3"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -1085,12 +1085,22 @@ class ProviderQuota(TerminalProviderError):
 
 
 class ProviderRateLimit(TerminalProviderError):
-    """Trae 4011: upstream rate limit. Terminal for this request, brief account cooldown."""
+    """Trae 4011: upstream rate limit. Terminal for this request, brief cooldown."""
 
     provider_code = 4011
 
-    def __init__(self):
-        super().__init__(429, "Trae 4011: upstream rate limit; wait before retrying.")
+    def __init__(self, detail=None, channel=None, retry_after=None):
+        self.channel = channel or None
+        self.retry_after = int(retry_after) if retry_after is not None else None
+        if detail:
+            msg = str(detail)
+        elif self.channel == "v3_llm_utils":
+            msg = ("Trae 4011: upstream rate limit on legacy v3/llm_utils_chat "
+                   "(active-image/fallback channel); healthy v3/create_agent_task "
+                   "text/tool turns are not cooled. Wait for Retry-After or skip inline images.")
+        else:
+            msg = "Trae 4011: upstream rate limit; wait before retrying."
+        super().__init__(429, msg)
 
 
 class ProviderRisk(TerminalProviderError):
@@ -1712,7 +1722,8 @@ def _persist_usage(row, summary, fail_label):
 
 def record_error(model, status, message, elapsed_ms=None, stream=None,
                  account=None, key_id=None, fp=None, request_id=None,
-                 provider=None, realm=None, **kwargs):
+                 provider=None, realm=None, engine=None, provider_code=None,
+                 has_images=None, image_bytes=None, **kwargs):
     """Count a failed request and append it to the log so errors are visible.
 
     可选字段与 record_usage 对齐（stream / account / key_id / fp /
@@ -1745,6 +1756,14 @@ def record_error(model, status, message, elapsed_ms=None, stream=None,
         row.update(fp)
     if provider:
         row["provider"] = str(provider)
+    if engine:
+        row["engine"] = str(engine)
+    if provider_code is not None:
+        row["provider_code"] = provider_code
+    if has_images is not None:
+        row["has_images"] = bool(has_images)
+    if image_bytes is not None:
+        row["image_bytes"] = int(image_bytes)
     if realm in ("cn", "intl"):
         row["realm"] = realm
     with _lock:
@@ -7750,6 +7769,88 @@ def _compact_solo_active_image_payload(payload, max_chars=None):
     return out_payload, True, orig_chars, new_chars
 
 
+def _attach_response_channel(resp, channel):
+    if resp is not None and channel:
+        try:
+            resp._trae_channel = str(channel)
+        except Exception:
+            pass
+    return resp
+
+
+def _attach_terminal_channel(exc, resp):
+    if exc is not None and resp is not None and not getattr(exc, "channel", None):
+        ch = getattr(resp, "_trae_channel", None)
+        if ch:
+            try:
+                exc.channel = str(ch)
+            except Exception:
+                pass
+            if isinstance(exc, ProviderRateLimit) and ch == "v3_llm_utils":
+                exc.detail = (
+                    "Trae 4011: upstream rate limit on legacy v3/llm_utils_chat "
+                    "(active-image/fallback channel); healthy v3/create_agent_task "
+                    "text/tool turns are not cooled. Wait for Retry-After or skip inline images."
+                )
+    return exc
+
+
+def _invoke_invalidate_once(resp):
+    cb = getattr(resp, "_trae_invalidate_cb", None)
+    if callable(cb):
+        try:
+            resp._trae_invalidate_cb = None
+        except Exception:
+            pass
+        try:
+            cb()
+        except Exception:
+            pass
+
+
+def _active_inline_image_stats(payload):
+    """Return (has_active_images, approx_base64_bytes) for the active turn only."""
+    try:
+        import trae_v5_client
+    except Exception:
+        return False, 0
+    if not trae_v5_client.payload_has_active_turn_images(payload):
+        return False, 0
+    msgs = [m for m in ((payload or {}).get("messages") or []) if isinstance(m, dict)]
+    idx = len(msgs) - 1
+    while idx >= 0 and str(msgs[idx].get("role") or "").strip().lower() in ("system", "developer"):
+        idx -= 1
+    active = []
+    if idx >= 0 and str(msgs[idx].get("role") or "").strip().lower() == "tool":
+        while idx >= 0:
+            r = str(msgs[idx].get("role") or "").strip().lower()
+            if r == "tool":
+                active.append(msgs[idx])
+                idx -= 1
+            elif r in ("system", "developer"):
+                idx -= 1
+            else:
+                break
+    elif idx >= 0:
+        active.append(msgs[idx])
+    total = 0
+    for m in active:
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        for part in c:
+            if not isinstance(part, dict):
+                continue
+            iu = part.get("image_url")
+            if isinstance(iu, dict):
+                total += len(str(iu.get("url") or ""))
+            elif isinstance(iu, str):
+                total += len(iu)
+            elif part.get("type") in ("input_image", "image"):
+                total += len(str(part.get("url") or part.get("data") or ""))
+    return True, total
+
+
 def _open_solo_chat_fallback(account, payload, model_key, session_key=None, timeout=180, prebuilt_body_bytes=None):
     """Open legacy v3/llm_utils_chat fallback stream."""
     body_bytes = prebuilt_body_bytes
@@ -7834,7 +7935,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 "(avoids v5 ToolSearch-only runtime)" % (model_key,), level="INFO", tag="chat")
         elif not trae_v5_client.is_v5_cooled_down():
             try:
-                return trae_v5_client.open_v5_chat(
+                return _attach_response_channel(trae_v5_client.open_v5_chat(
                     account,
                     payload,
                     model_key,
@@ -7845,7 +7946,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     remote_agent_models=SOLO_AGENT_ONLY,
                     use_max_mode=_cn_use_max,
                     before_send=_check_outbound_context,
-                )
+                ), "v5")
             except urllib.error.HTTPError as exc:
                 raw = b""
                 detail = ""
@@ -7892,7 +7993,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         # 2. Secondary (official Trae CN Desktop 3.4.36 agent endpoint): /api/agent/v3/create_agent_task
         #    Preserves real task/project titles & exact model names in billing details + MCP tools.
         try:
-            return trae_v5_client.open_v3_agent_chat(
+            return _attach_response_channel(trae_v5_client.open_v3_agent_chat(
                 account,
                 payload,
                 model_key,
@@ -7903,7 +8004,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 remote_agent_models=SOLO_AGENT_ONLY,
                 use_max_mode=_cn_use_max,
                 before_send=_check_outbound_context,
-            )
+            ), "v3_agent")
         except urllib.error.HTTPError as exc:
             raw = b""
             detail = ""
@@ -7948,9 +8049,21 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
         # Falling back to uncompressed v3/llm_utils_chat: enforce budget on the raw full payload now.
         _enforce_solo_context(payload, display_name, model_key, realm="cn")
-    elif has_active_img:
+    _deferred_inv_cb = None
+    _ch_left_fn = getattr(account, "channel_cooldown_left", None)
+    if callable(_ch_left_fn):
+        _ch_left = _ch_left_fn(model_key, "v3_llm_utils")
+        if _ch_left > 0:
+            raise ProviderRateLimit(
+                channel="v3_llm_utils",
+                retry_after=max(1, int(_ch_left + 0.999)),
+            )
+    if has_active_img:
         if trae_v5_client is not None:
-            trae_v5_client.invalidate_v5_session(account, model_key, session_key=session_key, payload=payload)
+            _orig_payload = payload
+            def _deferred_inv_cb():
+                trae_v5_client.invalidate_v5_session(
+                    account, model_key, session_key=session_key, payload=_orig_payload)
         compact_payload, compacted, orig_chars, new_chars = _compact_solo_active_image_payload(payload)
         if compacted:
             log("solo: active turn carries inline image on '%s' -> compacted history (%d->%d msgs, %d->%d chars) for v3/llm_utils_chat"
@@ -7963,10 +8076,16 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 % (model_key,), level="INFO", tag="chat")
 
     try:
-        return _open_solo_chat_fallback(
+        fb_resp = _attach_response_channel(_open_solo_chat_fallback(
             account, payload, model_key,
             session_key=session_key, timeout=timeout, prebuilt_body_bytes=prebuilt_body_bytes,
-        )
+        ), "v3_llm_utils")
+        if _deferred_inv_cb is not None and fb_resp is not None:
+            try:
+                fb_resp._trae_invalidate_cb = _deferred_inv_cb
+            except Exception:
+                pass
+        return fb_resp
     except urllib.error.HTTPError as exc:
         raw = getattr(exc, "_trae_raw_body", None)
         if raw is None:
@@ -8103,7 +8222,7 @@ def _solo_deltas(resp):
             continue
         terminal = _terminal_provider_from_payload(event)
         if terminal is not None:
-            raise terminal
+            raise _attach_terminal_channel(terminal, resp)
         if event.get("code") not in (None, 0, "0") or event.get("error"):
             code = event.get("code")
             if isinstance(event.get("error"), dict):
@@ -8131,6 +8250,7 @@ def _solo_deltas(resp):
             if rtxt_out.strip():
                 has_text = True
         if delta:
+            _invoke_invalidate_once(resp)
             yield delta, None, None
         # 上游 tool_calls 是增量帧：首帧给 id/name，后续帧只给 arguments 片段
         for call in event.get("tool_calls") or []:
@@ -8179,6 +8299,7 @@ def _solo_deltas(resp):
             calls = _solo_tool_calls(tool_slots)
         except RuntimeError as exc:
             raise InvalidToolArguments() from exc
+        _invoke_invalidate_once(resp)
         yield {"tool_calls": calls}, None, None
         finish_reason = "tool_calls"
     elif not has_text:
@@ -9617,7 +9738,7 @@ def _note_provider_risk(account, exc, model):
 _TERMINAL_COOLDOWN = {4008: 1800, 4011: 60}
 
 
-def _note_provider_terminal(account, exc, model):
+def _note_provider_terminal(account, exc, model, channel=None):
     """Record account state for a terminal business refusal; never rotate."""
     if account is None:
         return
@@ -9629,12 +9750,16 @@ def _note_provider_terminal(account, exc, model):
     note = getattr(account, "note_error", None)
     if cooldown is None or not callable(note):
         return
+    ch = str(channel or getattr(exc, "channel", "") or "").strip() or None
     label = "rate limited" if code == 4011 else "quota exhausted"
+    ch_suffix = (" [%s]" % ch) if (ch and code == 4011) else ""
     try:
-        note("Trae %s: %s" % (code, label), code=code, model=model,
-             cooldown=cooldown)
-        log("account %s cooled %.0fs after Trae %s (%s)"
-            % (str(getattr(account, "uid", ""))[:8], cooldown, code, label),
+        note_kw = {"code": code, "model": model, "cooldown": cooldown}
+        if ch and code == 4011:
+            note_kw["channel"] = ch
+        note("Trae %s: %s%s" % (code, label, ch_suffix), **note_kw)
+        log("account %s cooled %.0fs after Trae %s (%s)%s"
+            % (str(getattr(account, "uid", ""))[:8], cooldown, code, label, ch_suffix),
             level="WARN", tag="chat")
     except Exception:
         pass
@@ -9660,10 +9785,10 @@ def _envelope_fallback_cooldown(total):
     return 3 if total <= 1 else 15
 
 
-def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None):
+def _handle_envelope_account_cooldown(account, exc, model=None, session_key=None, channel=None):
     """Apply account state for a non-200 SSE envelope."""
     if isinstance(exc, TerminalProviderError):
-        _note_provider_terminal(account, exc, model)
+        _note_provider_terminal(account, exc, model, channel=channel)
         return
     detail = getattr(exc, "detail", "") or ""
     if "4008" in detail or "exceeded the quota" in detail.lower():
@@ -9800,7 +9925,10 @@ def aggregate_with_envelope_retry(resp, payload, session_key, realm, model,
                                        allowed_names=_tool_names_from_payload(payload))
                 return obj, account
             except UpstreamStatus as exc:
-                _handle_envelope_account_cooldown(account, exc, model=model, session_key=session_key)
+                _handle_envelope_account_cooldown(
+                    account, exc, model=model, session_key=session_key,
+                    channel=getattr(exc, "channel", None) or getattr(cur, "_trae_channel", None) or (usage_ctx.get("channel") if usage_ctx else None),
+                )
                 if not should_retry_envelope(exc, False, attempt):
                     raise
                 log("in-stream envelope status %s on model '%s' "
@@ -10071,6 +10199,14 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                     resp = urllib.request.urlopen(req, timeout=600)
                 if usage_ctx is not None:
                     usage_ctx["engine"] = _detect_response_engine(resp, solo=bool(solo_model))
+                    _ch = getattr(resp, "_trae_channel", None)
+                    if _ch:
+                        usage_ctx["channel"] = _ch
+                    if solo_model:
+                        _hi, _ib = _active_inline_image_stats(payload)
+                        if _hi:
+                            usage_ctx["has_images"] = True
+                            usage_ctx["image_bytes"] = _ib
                 break
             except urllib.error.HTTPError as exc:
                 try:
@@ -10100,7 +10236,10 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                 exc_obj = exc
                 code = int(exc.code)
             except TerminalProviderError as exc:
-                _note_provider_terminal(account, exc, model)
+                _note_provider_terminal(
+                    account, exc, model,
+                    channel=getattr(exc, "channel", None) or (usage_ctx.get("channel") if usage_ctx else None),
+                )
                 raise
             except UpstreamStatus as exc:
                 if _to_int_status(exc.status) == 400:
@@ -10114,7 +10253,10 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
                 code, detail = trae_exc_code_detail(exc)
 
             if terminal is not None:
-                _note_provider_terminal(account, terminal, model)
+                _note_provider_terminal(
+                    account, terminal, model,
+                    channel=getattr(terminal, "channel", None) or (usage_ctx.get("channel") if usage_ctx else None),
+                )
                 raise terminal
             if code in (401, 403) and not refreshed:
                 if trae_refresh_account(account, realm, force=True):
@@ -10442,7 +10584,7 @@ def iter_inner_sse(resp, holder=None, allowed_names=None):
                                 and isinstance(obj.get("error"), dict)):
             terminal = _terminal_provider_from_payload(obj)
             if terminal is not None:
-                raise terminal
+                raise _attach_terminal_channel(terminal, resp)
         if event == "metadata":
             session_id = str(obj.get("session_id") or "")
             if session_id:
@@ -11830,12 +11972,47 @@ class Handler(BaseHTTPRequestHandler):
         self._json(code, {"error": {"message": message, "type": err_type,
                                     "code": code}})
 
-    def _terminal_provider_error(self, exc, model, started):
-        record_error(model, exc.status, exc.detail,
-                     elapsed_ms=int((time.time() - started) * 1000))
+    def _terminal_provider_json(self, exc):
         msg, kind = _upstream_status_message(exc)
-        return self._json(exc.status, {"error": {"message": msg, "type": kind,
-                                                  "code": exc.provider_code}})
+        status = int(getattr(exc, "status", 502) or 502)
+        wait = None
+        if status == 429:
+            raw_wait = getattr(exc, "retry_after", None)
+            if raw_wait is None:
+                raw_wait = _TERMINAL_COOLDOWN.get(getattr(exc, "provider_code", None), 60)
+            wait = max(1, int(raw_wait or 60))
+        payload = {"error": {"message": msg, "type": kind,
+                             "code": getattr(exc, "provider_code", status)}}
+        if wait is not None:
+            payload["error"]["retry_after"] = wait
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        if wait is not None:
+            self.send_header("Retry-After", str(wait))
+        if cors_origin_allowed(self.path):
+            self.send_header("Access-Control-Allow-Origin", "*")
+        if not getattr(self, "_body_consumed", False) and self._request_has_body():
+            self.close_connection = True
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _terminal_provider_error(self, exc, model, started, usage_ctx=None,
+                                 account=None, key_id=None):
+        ctx = usage_ctx if isinstance(usage_ctx, dict) else {}
+        ch = getattr(exc, "channel", None) or ctx.get("channel")
+        record_error(model, exc.status, exc.detail,
+                     elapsed_ms=int((time.time() - started) * 1000),
+                     account=getattr(account, "uid", None) if account is not None else None,
+                     key_id=key_id,
+                     engine=ch or ctx.get("engine"),
+                     provider_code=getattr(exc, "provider_code", None),
+                     has_images=ctx.get("has_images"),
+                     image_bytes=ctx.get("image_bytes"))
+        return self._terminal_provider_json(exc)
 
     def _quota_error(self, exc):
         """账号护栏拦截 -> HTTP 429（quota_exceeded，中文原因）。
@@ -13475,12 +13652,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(502, "Trae SOLO upstream failed: %s" % exc,
                                    "upstream_error")
             except TerminalProviderError as exc:
-                _note_provider_terminal(account, exc, model)
+                _hi, _ib = _active_inline_image_stats(payload)
+                _ch = getattr(exc, "channel", None) or ("v3_llm_utils" if _hi else None)
+                _note_provider_terminal(account, exc, model, channel=_ch)
                 record_error(model, exc.status, exc.detail,
-                             elapsed_ms=int((time.monotonic()-started)*1000))
-                msg, kind = _upstream_status_message(exc)
-                return self._json(exc.status, {"error": {
-                    "message": msg, "type": kind, "code": exc.provider_code}})
+                             elapsed_ms=int((time.monotonic()-started)*1000),
+                             account=account.uid, key_id=self._key_id_for_usage(),
+                             engine=_ch, provider_code=getattr(exc, "provider_code", None),
+                             has_images=True if _hi else None,
+                             image_bytes=_ib if _hi else None)
+                return self._terminal_provider_json(exc)
             except UpstreamStatus as exc:
                 status = _to_int_status(exc.status)
                 record_error(model, status, exc.detail,
@@ -13498,12 +13679,17 @@ class Handler(BaseHTTPRequestHandler):
                       "account": account}
 
             def _http_error(exc):
-                _note_provider_terminal(account, exc, model)
+                _hi, _ib = _active_inline_image_stats(payload)
+                _ch = getattr(exc, "channel", None) or getattr(upstream, "_trae_channel", None)
+                _note_provider_terminal(account, exc, model, channel=_ch)
                 record_error(model, exc.status, exc.detail,
-                             elapsed_ms=int((time.monotonic()-started)*1000))
-                msg, kind = _upstream_status_message(exc)
-                return self._json(exc.status, {"error": {
-                    "message": msg, "type": kind, "code": exc.provider_code}})
+                             elapsed_ms=int((time.monotonic()-started)*1000),
+                             account=account.uid, key_id=self._key_id_for_usage(),
+                             engine=_ch or _detect_response_engine(upstream, solo=True),
+                             provider_code=getattr(exc, "provider_code", None),
+                             has_images=True if _hi else None,
+                             image_bytes=_ib if _hi else None)
+                return self._terminal_provider_json(exc)
 
             def _account_usage():
                 record_usage(model, holder.get("usage"), stream=True,
@@ -13565,7 +13751,10 @@ class Handler(BaseHTTPRequestHandler):
                 record_error(model, status, str(detail)[:200],
                              elapsed_ms=int((time.monotonic()-started)*1000))
                 if isinstance(exc, TerminalProviderError):
-                    _note_provider_terminal(account, exc, model)
+                    _note_provider_terminal(
+                        account, exc, model,
+                        channel=getattr(exc, "channel", None) or getattr(upstream, "_trae_channel", None),
+                    )
                     msg, etype = _upstream_status_message(exc)
                     code = exc.provider_code
                 elif isinstance(exc, UpstreamStatus):
@@ -13594,12 +13783,16 @@ class Handler(BaseHTTPRequestHandler):
             # 4008 quota / 4011 rate limit / 4015/4019 risk keep their business code
             # and HTTP class instead of being flattened into a generic 502, and the
             # account stops being sent upstream while the window lasts.
-            _note_provider_terminal(account, exc, model)
+            _hi, _ib = _active_inline_image_stats(payload)
+            _ch = getattr(exc, "channel", None) or ("v3_llm_utils" if _hi else None)
+            _note_provider_terminal(account, exc, model, channel=_ch)
             record_error(model, exc.status, exc.detail,
-                         elapsed_ms=int((time.monotonic()-started)*1000))
-            msg, kind = _upstream_status_message(exc)
-            return self._json(exc.status, {"error": {
-                "message": msg, "type": kind, "code": exc.provider_code}})
+                         elapsed_ms=int((time.monotonic()-started)*1000),
+                         account=account.uid, key_id=self._key_id_for_usage(),
+                         engine=_ch, provider_code=getattr(exc, "provider_code", None),
+                         has_images=True if _hi else None,
+                         image_bytes=_ib if _hi else None)
+            return self._terminal_provider_json(exc)
         except UpstreamStatus as exc:
             status = _to_int_status(exc.status)
             record_error(model, status, exc.detail,
@@ -14335,7 +14528,7 @@ class Handler(BaseHTTPRequestHandler):
             self.realm_reason = usage_ctx.get("realm_reason") or ""
             holder["account"] = account
         except TerminalProviderError as exc:
-            return self._terminal_provider_error(exc, model, t_start)
+            return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
         except UpstreamStatus as exc:
             status = _to_int_status(exc.status)
             record_error(model, status, exc.detail,
@@ -14409,10 +14602,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except UpstreamStatus as exc:
                     # Anthropic 侧不重开（见 docstring）：直接给终态 error 事件。
-                    _handle_envelope_account_cooldown(account, exc, model=model,
-                                                      session_key=session_key)
+                    _handle_envelope_account_cooldown(
+                        account, exc, model=model, session_key=session_key,
+                        channel=getattr(exc, "channel", None) or getattr(upstream, "_trae_channel", None) or usage_ctx.get("channel"),
+                    )
                     wall = int((time.time() - t_start) * 1000)
-                    record_error(model, exc.status, exc.detail, elapsed_ms=wall)
+                    record_error(model, exc.status, exc.detail, elapsed_ms=wall,
+                                 account=getattr(account, "uid", None),
+                                 key_id=self._key_id_for_usage(),
+                                 engine=getattr(exc, "channel", None) or usage_ctx.get("channel") or usage_ctx.get("engine"),
+                                 provider_code=getattr(exc, "provider_code", None),
+                                 has_images=usage_ctx.get("has_images"),
+                                 image_bytes=usage_ctx.get("image_bytes"))
                     msg, _ = _upstream_status_message(exc)
                     log("anthropic upstream status %s: %s"
                         % (exc.status, msg[:200]), level="ERROR", tag="chat")
@@ -14438,7 +14639,7 @@ class Handler(BaseHTTPRequestHandler):
                     holder, account, session_scope=self._session_scope(),
                     usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
-                return self._terminal_provider_error(exc, model, t_start)
+                return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
             except UpstreamStatus as exc:
                 record_error(model, exc.status, exc.detail,
                              elapsed_ms=int((time.time() - t_start) * 1000))
@@ -14548,7 +14749,7 @@ class Handler(BaseHTTPRequestHandler):
             self.realm_reason = usage_ctx.get("realm_reason") or ""
             holder["account"] = account
         except TerminalProviderError as exc:
-            return self._terminal_provider_error(exc, model, t_start)
+            return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
         except (SoloRequestError, SoloImageError) as exc:
             return self._error(400, str(exc), "invalid_request_error")
         except UpstreamStatus as exc:
@@ -14636,7 +14837,10 @@ class Handler(BaseHTTPRequestHandler):
                                          engine=usage_ctx.get("engine"))
                             return
                         except UpstreamStatus as exc:
-                            _handle_envelope_account_cooldown(account, exc, model=model, session_key=session_key)
+                            _handle_envelope_account_cooldown(
+                                account, exc, model=model, session_key=session_key,
+                                channel=getattr(exc, "channel", None) or getattr(cur, "_trae_channel", None) or usage_ctx.get("channel"),
+                            )
                             # 控制帧（response.created 等）先于数据，不能算
                             # “已输出”；以上游数据行计数判断能否重开。
                             if should_retry_envelope(exc, False, attempts) \
@@ -14684,7 +14888,13 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                 if pump_exc is not None:
                     record_error(model, pump_exc.status, pump_exc.detail,
-                                 elapsed_ms=int((time.time() - t_start) * 1000))
+                                 elapsed_ms=int((time.time() - t_start) * 1000),
+                                 account=getattr(account, "uid", None),
+                                 key_id=self._key_id_for_usage(),
+                                 engine=getattr(pump_exc, "channel", None) or usage_ctx.get("channel") or usage_ctx.get("engine"),
+                                 provider_code=getattr(pump_exc, "provider_code", None),
+                                 has_images=usage_ctx.get("has_images"),
+                                 image_bytes=usage_ctx.get("image_bytes"))
                     msg, _ = _upstream_status_message(pump_exc)
                     log("responses upstream status %s: %s"
                         % (pump_exc.status, msg[:200]), level="ERROR",
@@ -14718,7 +14928,7 @@ class Handler(BaseHTTPRequestHandler):
                     session_scope=self._session_scope(),
                     usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
-                return self._terminal_provider_error(exc, model, t_start)
+                return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
             except UpstreamStatus as exc:
                 record_error(model, exc.status, exc.detail,
                              elapsed_ms=int((time.time() - t_start) * 1000))
@@ -15077,7 +15287,7 @@ class Handler(BaseHTTPRequestHandler):
             self.realm_used = usage_ctx.get("realm") or req_realm
             self.realm_reason = usage_ctx.get("realm_reason") or ""
         except TerminalProviderError as exc:
-            return self._terminal_provider_error(exc, model, t_start)
+            return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
         except UpstreamStatus as exc:
             status = _to_int_status(exc.status)
             record_error(model, status, exc.detail,
@@ -15160,7 +15370,10 @@ class Handler(BaseHTTPRequestHandler):
                                          engine=usage_ctx.get("engine"))
                             return
                         except UpstreamStatus as exc:
-                            _handle_envelope_account_cooldown(account, exc, model=model, session_key=session_key)
+                            _handle_envelope_account_cooldown(
+                                account, exc, model=model, session_key=session_key,
+                                channel=getattr(exc, "channel", None) or getattr(cur, "_trae_channel", None) or usage_ctx.get("channel"),
+                            )
                             if should_retry_envelope(exc, emitted, attempts):
                                 attempts += 1
                                 log("chat in-stream envelope status %s on "
@@ -15200,7 +15413,13 @@ class Handler(BaseHTTPRequestHandler):
                 if pump_exc is not None:
                     exc = pump_exc
                     wall = int((time.time() - t_start) * 1000)
-                    record_error(model, exc.status, exc.detail, elapsed_ms=wall)
+                    record_error(model, exc.status, exc.detail, elapsed_ms=wall,
+                                 account=getattr(account, "uid", None),
+                                 key_id=self._key_id_for_usage(),
+                                 engine=getattr(exc, "channel", None) or usage_ctx.get("channel") or usage_ctx.get("engine"),
+                                 provider_code=getattr(exc, "provider_code", None),
+                                 has_images=usage_ctx.get("has_images"),
+                                 image_bytes=usage_ctx.get("image_bytes"))
                     msg, etype = _upstream_status_message(exc)
                     code = exc.provider_code if isinstance(exc, TerminalProviderError) else exc.status
                     err = json.dumps({"error": {
@@ -15238,7 +15457,7 @@ class Handler(BaseHTTPRequestHandler):
                     holder, account, session_scope=self._session_scope(),
                     usage_ctx=usage_ctx)
             except TerminalProviderError as exc:
-                return self._terminal_provider_error(exc, model, t_start)
+                return self._terminal_provider_error(exc, model, t_start, usage_ctx=usage_ctx, key_id=self._key_id_for_usage())
             except UpstreamStatus as exc:
                 record_error(model, exc.status, exc.detail,
                              elapsed_ms=int((time.time() - t_start) * 1000))
