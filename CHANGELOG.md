@@ -1,3 +1,27 @@
+## [1.15.4] - 2026-12-23
+
+### 修复：`estimate_context_tokens()` 剥离内联 base64 图片，消除看图回合误报本地上下文超限（`1175742 > 1000000`）
+
+**白话总结**：
+1. **修掉看图时“明明才 7 万 token 却报错超过 1M”的误拦 Bug**：此前在 Codex 里调用 `view_image` 查看 4 张 Excel 截图时，网关本地估算把 263 万个 base64 图片字符直接当成纯文本按 `×0.3` 计算，凭空虚增了约 **79 万 token**，把只有 7.1 万真实上下文的会话误判为 `1,175,742 > 1,000,000` 并直接本地返回 HTTP `400`。
+2. **修复方式无副作用**：估算前把 `data:image/...;base64,...`（含嵌入字符串）和 Anthropic `{"type":"base64","media_type":"image/..."}` 图片块替换为固定占位符，每张图按保守的 `1,600` 视觉 token 估算；不改动发往上游的真实请求体，纯文本超限拦截契约保持 100% 不变。
+
+**技术细节**：
+1. **`trae_proxy.py`**：
+   - `VERSION` 升至 `1.15.4`。
+   - 新增 `_INLINE_IMAGE_DATA_URI_RE`、`_INLINE_IMAGE_EST_TOKENS = 1600` 与非破坏式递归剥离函数 `_strip_inline_media_for_estimate(obj)`（同时覆盖 `data:image/...;base64,...` URI 与 Anthropic base64 图片 dict 形状）。
+   - `estimate_context_tokens()` 改为先剥离内联 base64 图片再序列化计数，避免复制/转义数 MB 的 base64 字符串并按 `image_count * 1600` 累加固定视觉 token 估算。
+   - 保留 `test_solo_v5_active_turn_images_enforces_raw_budget_before_pool_pick` 原有契约：真实纯文本超限仍会在 `POOL.pick` 之前返回 HTTP `400`。
+2. **`test_context_estimate_images.py` / `test_issue_solo_groups.py`**：新增 6 项回归单测并同步版本断言至 `1.15.4`。
+
+**实测验证结果**：
+- **TDD 先红后绿**：修复前 4 张模拟 PNG 的 base64 估算为 `790,082` tokens（与故障会话实测吻合）；修复后降至 `~6,400` 视觉 tokens。
+- **自动化回归**：
+  - `py -3 -m unittest test_context_estimate_images test_channel_cooldown test_v5_client test_issue_solo_groups test_issue_solo_images test_issue_empty_cooldown test_protocol_drift`：**180/180 PASS**（`31.383s`）
+  - `py -3 _test_trae.py`：**253/253 PASS**
+  - `py -3 test_issue_solo.py`：**52/52 PASS**
+- **实机重启探针**：`GET http://127.0.0.1:8791/health` → **HTTP 200**（`version="1.15.4"`, `accounts=1`, `accounts_ready=1`）；未登录 `GET /diagnostics/drift` → **HTTP 401**
+
 ## [1.15.3] - 2026-12-23
 
 ### 修复与观测增强：隔离 `v3/llm_utils_chat` 通道冷却、补齐 `4011` 的 `Retry-After`、延迟销毁会话与增强错误日志

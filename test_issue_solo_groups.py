@@ -553,7 +553,7 @@ class SoloProtocolAlignmentTests(unittest.TestCase):
             self.assertEqual(P.Handler._bridge_mode(), "")
 
     def test_v112_lazy_credit_calibration_and_model_rates(self):
-        self.assertEqual(P.VERSION, "1.15.3")
+        self.assertEqual(P.VERSION, "1.15.4")
         entry = P.model_entry("MiniMax-M4", {"consumption_rate": 0, "context_window": 1064000, "max_tokens": 128000, "multimodal": True}, realm="cn")
         entry["available"] = True
         self.assertEqual(entry.get("consumption_rate"), 0.0)

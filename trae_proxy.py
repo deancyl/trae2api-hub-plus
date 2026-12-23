@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.15.3"
+VERSION = "1.15.4"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -9110,17 +9110,79 @@ def iter_trae_events(resp):
             yield (event or "message", payload)
 
 
+_INLINE_IMAGE_DATA_URI_RE = re.compile(
+    r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=_-]+"
+)
+_INLINE_IMAGE_EST_TOKENS = 1600
+
+
+def _strip_inline_media_for_estimate(obj):
+    """Replace inline base64 image blobs with short placeholders before token estimation.
+
+    Returns (sanitized_obj, image_count) without mutating the caller's object.
+    """
+    if isinstance(obj, str):
+        if "data:image/" not in obj:
+            return obj, 0
+        replaced, count = _INLINE_IMAGE_DATA_URI_RE.subn("<image>", obj)
+        return replaced, count
+    if isinstance(obj, list):
+        items = []
+        total = 0
+        changed = False
+        for item in obj:
+            s_item, c = _strip_inline_media_for_estimate(item)
+            items.append(s_item)
+            total += c
+            if s_item is not item:
+                changed = True
+        return (items if changed else obj), total
+    if isinstance(obj, tuple):
+        items = []
+        total = 0
+        changed = False
+        for item in obj:
+            s_item, c = _strip_inline_media_for_estimate(item)
+            items.append(s_item)
+            total += c
+            if s_item is not item:
+                changed = True
+        return (tuple(items) if changed else obj), total
+    if isinstance(obj, dict):
+        if (
+            str(obj.get("type") or "").strip().lower() == "base64"
+            and str(obj.get("media_type") or "").strip().lower().startswith("image/")
+            and isinstance(obj.get("data"), str)
+        ):
+            return {"type": "base64", "media_type": obj["media_type"], "data": "<image>"}, 1
+        out = {}
+        total = 0
+        changed = False
+        for k, v in obj.items():
+            s_v, c = _strip_inline_media_for_estimate(v)
+            out[k] = s_v
+            total += c
+            if s_v is not v:
+                changed = True
+        return (out if changed else obj), total
+    return obj, 0
+
+
 def estimate_context_tokens(content):
     """Rough token estimate for a request payload (never an upstream tokenizer).
 
     The configured budget is in tokens, so counting UTF-8 bytes made the guard
     about 5x too strict for Chinese (3 bytes per character, ~0.6 token per
     character). CJK characters are counted at 0.6 token and everything else at
-    0.3 token, which stays conservative for both scripts.
+    0.3 token, which stays conservative for both scripts. Inline base64 image
+    blobs are stripped and replaced with a fixed per-image vision token estimate
+    so screenshots never inflate the budget by hundreds of thousands of fake
+    text tokens.
     """
-    text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    sanitized, image_count = _strip_inline_media_for_estimate(content)
+    text = json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"))
     cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-    return int(cjk * 0.6 + (len(text) - cjk) * 0.3)
+    return int(cjk * 0.6 + (len(text) - cjk) * 0.3) + image_count * _INLINE_IMAGE_EST_TOKENS
 
 
 def enforce_model_context(payload, model, realm, content_override=None):
