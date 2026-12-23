@@ -630,6 +630,23 @@ def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=6000, user_cap=None):
     return "\n\n".join(parts)
 
 
+def _is_agents_instruction_user_text(raw_txt):
+    """Return True for Codex-injected AGENTS.md / <INSTRUCTIONS> user wrappers.
+
+    These messages are excluded from root-goal extraction (so they never mask
+    the user's actual task), yet MUST stay pinned across epoch compactions so
+    global delivery/tooling rules (e.g. :codex-file-citation) are not lost.
+    """
+    low = str(raw_txt or "").lstrip().lower()
+    if not low:
+        return False
+    return (
+        low.startswith("# agents.md instructions for ")
+        or low.startswith("<instructions>")
+        or "<instructions>" in low[:512]
+    )
+
+
 def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
     """Append-only epoch-anchored history formatter for maximum Trae CN commercial KV-cache hits.
 
@@ -642,30 +659,64 @@ def _format_history_epoch(turns, cache_key="", max_chars=52000, tool_cap=8000):
         return ""
     formatted = [_format_single_turn_stable(m, tool_cap=tool_cap) for m in turns]
     real_users = []
+    agents_users = []
     fallback_user_line = ""
     for idx, m in enumerate(turns):
         if str(m.get("role") or "").strip().lower() == "user" and formatted[idx]:
             raw_txt = _extract_text_content(m.get("content")).strip()
             if not fallback_user_line:
                 fallback_user_line = formatted[idx][:3000]
-            if raw_txt and not _is_system_boilerplate_user_text(raw_txt):
+            if raw_txt and _is_agents_instruction_user_text(raw_txt):
+                agents_users.append((idx, formatted[idx], raw_txt))
+            elif raw_txt and not _is_system_boilerplate_user_text(raw_txt):
                 real_users.append((idx, formatted[idx], raw_txt))
 
+    inst_cap = min(12000, max(1200, int(max_chars) // 4))
+
+    def _pinned_agents_lines(start_idx):
+        prior_agents = [(i, txt, raw) for i, txt, raw in agents_users if i < start_idx]
+        if not prior_agents:
+            return []
+        seen = set()
+        deduped = []
+        # Preserve chronological order after keeping latest copy of identical docs
+        for i, txt, raw in reversed(prior_agents):
+            key = raw.strip()
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append((i, txt))
+        deduped.reverse()
+        lines = []
+        remaining = inst_cap
+        for _, txt in deduped[-2:]:
+            if remaining <= 0:
+                break
+            chunk = txt[:remaining]
+            if len(txt) > remaining:
+                chunk = chunk + "\n...[AGENTS.md truncated for compaction budget]..."
+            lines.append(chunk)
+            remaining -= len(chunk)
+        return lines
+
     def _pinned_user_block(start_idx):
+        parts = []
         if real_users:
             prior_real = [(i, txt, raw) for i, txt, raw in real_users if i < start_idx]
-            if not prior_real:
-                return ""
-            parts = [prior_real[0][1][:2000]]
-            if len(prior_real) > 1:
-                candidates = prior_real[1:]
-                substantive = [
-                    item for item in candidates
-                    if not _is_trivial_followup_user_text(item[2])
-                ]
-                chosen = substantive[-3:] if substantive else candidates[-2:]
-                for _, txt, _ in chosen:
-                    parts.append(txt[:1500])
+            if prior_real:
+                parts.append(prior_real[0][1][:2000])
+                if len(prior_real) > 1:
+                    candidates = prior_real[1:]
+                    substantive = [
+                        item for item in candidates
+                        if not _is_trivial_followup_user_text(item[2])
+                    ]
+                    chosen = substantive[-3:] if substantive else candidates[-2:]
+                    for _, txt, _ in chosen:
+                        parts.append(txt[:1500])
+        # Keep AGENTS.md / <INSTRUCTIONS> pinned after real user goal (preserves root-goal prefix contract)
+        parts.extend(_pinned_agents_lines(start_idx))
+        if parts:
             return "\n\n".join(parts)
         return fallback_user_line
 

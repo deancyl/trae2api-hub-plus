@@ -1,3 +1,25 @@
+## [1.15.5] - 2026-12-23
+
+### 修复：epoch 压缩时永久置顶保留 `AGENTS.md` / `<INSTRUCTIONS>`，解决长会话丢失 `:codex-file-citation` 等全局规范
+
+**白话总结**：
+1. **查清为什么 `01a2a1f1`（上海退休年龄测算表）已生成 `.xlsx` 却仍输出不可点击的 `computer:///`**：会话开头 `L9` 确实注入了全局 `AGENTS.md`，模型在压缩前（`L143`）也明确记得要使用 `:codex-file-citation` 卡片；但在 `16:39:20` 触发 `v3/create_agent_task` 的 epoch 压缩后（`prompt_tokens` `73,909 → 55,185`），网关把 `# AGENTS.md instructions` 当作 boilerplate 过滤掉了，导致模型收尾时丢失规则退回训练默认协议。
+2. **修复后不再“压缩一次就忘规矩”**：在 epoch 压缩跳转 `anchor` 后，`_pinned_user_block()` 会紧跟用户主目标与近期实质追问之后，去重并置顶保留 `# AGENTS.md instructions` / `<INSTRUCTIONS>` 片段（动态上限 `min(12000, max(1200, max_chars // 4))`），且压缩前（`anchor=0`）前缀字节级完全不变，不伤 KV-Cache 命中。
+
+**技术细节**：
+1. **`trae_v5_client.py`**：
+   - 新增 `_is_agents_instruction_user_text(raw_txt)`，精确识别 `# AGENTS.md instructions for ` 与 `<INSTRUCTIONS>` 包装消息（不含 `<environment_context>` 等运行环境噪声）。
+   - `_format_history_epoch()` 将其独立归入 `agents_users`，并在 `_pinned_user_block(start_idx)` 中于真实用户目标与近期实质追问之后去重保留最近最多 2 份（总预算封顶 `min(12000, max(1200, max_chars // 4))`）。
+2. **`trae_proxy.py`**：`VERSION` 升至 `1.15.5`。
+3. **`test_epoch_agents_pin.py` / `test_issue_solo_groups.py`**：新增 2 项 TDD 回归单测并同步版本断言至 `1.15.5`。
+
+**实测验证结果**：
+- **TDD 先红后绿**：修复前 2 项测试均复现 `AGENTS.md` 被裁剪；修复后 **2/2 PASS**（`0.001s`）。
+- **自动化回归**：
+  - `py -3 -m unittest test_epoch_agents_pin test_v5_client test_context_estimate_images test_channel_cooldown test_issue_solo_groups test_issue_solo_images test_issue_empty_cooldown test_protocol_drift`：**182/182 PASS**（`30.310s`）
+  - `py -3 _test_trae.py`：**253/253 PASS**（`1.2s`）
+- **实机重启探针**：`GET http://127.0.0.1:8791/health` → **HTTP 200**（`version="1.15.5"`, `accounts=1`, `accounts_ready=1`）；未登录 `GET /diagnostics/drift` → **HTTP 401**
+
 ## [1.15.4] - 2026-12-23
 
 ### 修复：`estimate_context_tokens()` 剥离内联 base64 图片，消除看图回合误报本地上下文超限（`1175742 > 1000000`）
