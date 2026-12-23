@@ -28,6 +28,7 @@ import uuid
 
 V5_GENERATE_URL = "https://trae-api-cn.mchost.guru/api/agent/v5/generate"
 V3_AGENT_CREATE_URL = "https://api5-normal.mchost.guru/api/agent/v3/create_agent_task"
+V3_COMMERCIAL_USAGE_URL = "https://api5-normal.mchost.guru/api/v1/commercial/get_session_usage"
 V5_MCP_SERVER_NAME = "codex"
 V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
 V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
@@ -416,15 +417,28 @@ def v3_max_mode_enabled():
 
 
 def v3_context_max_chars(use_max_mode=False):
-    """Prefix-stable epoch ceiling for v3/create_agent_task (~52KB standard, ~120KB in Max mode;
-    rebases to ~45% only when exceeded so ~90% of turns strictly append and hit commercial KV-cache)."""
-    default_val = 120000 if (use_max_mode and v3_max_mode_enabled()) else 52000
+    """Prefix-stable epoch ceiling for v3/create_agent_task (~52KB standard, ~260KB in Max mode;
+    rebases to ~45% only when exceeded so long Max sessions avoid premature Epoch Jump amnesia)."""
+    default_val = 260000 if (use_max_mode and v3_max_mode_enabled()) else 52000
     raw = str(os.environ.get("TRAE_V3_CONTEXT_MAX_CHARS") or "").strip()
     if not raw:
         return default_val
     try:
         val = int(raw)
         return max(16000, min(val, 400000))
+    except (TypeError, ValueError):
+        return default_val
+
+
+def v3_tool_cap(use_max_mode=False):
+    """Per-tool-output character cap for v3/create_agent_task transcripts."""
+    default_val = 20000 if (use_max_mode and v3_max_mode_enabled()) else 12000
+    raw = str(os.environ.get("TRAE_V3_TOOL_CAP") or "").strip()
+    if not raw:
+        return default_val
+    try:
+        val = int(raw)
+        return max(4000, min(val, 48000))
     except (TypeError, ValueError):
         return default_val
 
@@ -503,6 +517,40 @@ def _invalidate_v3_session_group(cache_key):
         _V3_SESSION_GROUPS.pop(cache_key, None)
 
 
+def fetch_commercial_session_usage(account, session_id, timeout=10, client_meta=None):
+    """Query Trae CN commercial billing API for real KV-cache metrics.
+
+    Trae CN SSE `token_usage` masks `cache_read_input_tokens` as 0; only
+    `POST /api/v1/commercial/get_session_usage` exposes real `cache_read_token`,
+    `input_token`, `output_token`, and `credits_float`.
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return {}
+    headers = build_v5_headers(account, client_meta=client_meta)
+    req = urllib.request.Request(
+        V3_COMMERCIAL_USAGE_URL,
+        data=_encode_json_body({"session_id": sid}),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    grp = data.get("user_usage_group_by_session") if isinstance(data, dict) else None
+    if not isinstance(grp, dict):
+        return {}
+    extra = grp.get("extra_info") if isinstance(grp.get("extra_info"), dict) else {}
+    return {
+        "session_id": str(grp.get("session_id") or sid),
+        "model_name": str(grp.get("model_name") or ""),
+        "credits_float": float(grp.get("credits_float") or 0.0),
+        "input_token": int(extra.get("input_token") or 0),
+        "output_token": int(extra.get("output_token") or 0),
+        "cache_read_token": int(extra.get("cache_read_token") or 0),
+        "cache_write_token": int(extra.get("cache_write_token") or 0),
+    }
+
+
 def reset_v3_session_groups():
     with _V3_EPOCH_LOCK:
         _V3_SESSION_GROUPS.clear()
@@ -528,15 +576,23 @@ def _set_v3_epoch_anchor(cache_key, idx):
             _V3_EPOCH_ANCHORS.popitem(last=False)
 
 
-def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=6000):
-    """Deterministically format one turn (never varies with total_turns -> KV-cache prefix stable)."""
+def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=6000, user_cap=None):
+    """Deterministically format one turn (never varies with total_turns -> KV-cache prefix stable).
+
+    User prompts are NOT truncated at tool_cap (only when user_cap is explicitly provided) so long
+    AGENTS.md / task instructions stay intact across Turn 1 -> Turn 2 without breaking cache prefix.
+    """
     parts = []
     role = str(msg.get("role") or "user").strip().lower()
     if role == "assistant":
         txt = _extract_text_content(msg.get("content")).strip()
         if txt:
             if len(txt) > tool_cap:
-                txt = txt[:tool_cap] + "\n...(assistant text truncated)..."
+                txt = (
+                    txt[:tool_cap]
+                    + "\n...[assistant text truncated in transcript (%d/%d chars shown)]..."
+                    % (tool_cap, len(txt))
+                )
             parts.append("Assistant: " + txt)
         for tc in (msg.get("tool_calls") or []):
             if not isinstance(tc, dict):
@@ -555,13 +611,21 @@ def _format_single_turn_stable(msg, tool_cap=8000, arg_cap=6000):
         tc_id = msg.get("tool_call_id") or ""
         txt = _extract_text_content(msg.get("content")).strip()
         if len(txt) > tool_cap:
-            txt = txt[:tool_cap] + "\n...(tool output truncated)..."
+            txt = (
+                txt[:tool_cap]
+                + "\n...[tool output truncated in transcript (%d/%d chars shown — request a narrower line range/filter if you need the rest)]..."
+                % (tool_cap, len(txt))
+            )
         parts.append("Tool(%s): %s" % (tc_id, txt))
     else:
         txt = _extract_text_content(msg.get("content")).strip()
         if txt:
-            if len(txt) > tool_cap:
-                txt = txt[:tool_cap] + "\n...(user text truncated)..."
+            if user_cap is not None and len(txt) > user_cap:
+                txt = (
+                    txt[:user_cap]
+                    + "\n...[user text truncated in transcript (%d/%d chars shown)]..."
+                    % (user_cap, len(txt))
+                )
             parts.append("User: " + txt)
     return "\n\n".join(parts)
 
@@ -2120,30 +2184,28 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
         })
 
     v3_budget = v3_context_max_chars(use_max_mode=max_mode_active)
+    v3_cap = v3_tool_cap(use_max_mode=max_mode_active)
     root_title = _first_user_preview(turns, max_chars=240) or "Continue task"
     if group_slot == 1:
         billing_title = root_title
     else:
         billing_title = _latest_command_preview(turns, max_chars=120) or root_title
 
-    if len(turns) == 1 and last_role == "user":
-        user_txt = _extract_text_content(turns[0].get("content")) or "Hello"
+    # Always use the unified append-only epoch transcript (including single-user Turn 1)
+    # so Turn 1 -> Turn 2 achieves byte-for-byte KV-cache prefix alignment with zero user truncation.
+    inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=v3_budget, tool_cap=v3_cap)
+    if last_role == "user":
+        user_txt = (
+            "## Conversation Transcript\n\n"
+            + inline_ctx
+            + "\n\nRespond to the latest user message above."
+        )
     else:
-        # Unified append-only prefix across Turn 1 (multi-user Codex prompt) and Turn 2+ (tool outputs)
-        # so even Turn 1 -> Turn 2 hits 100% KV-cache on the entire user prompt prefix.
-        inline_ctx = _format_history_epoch(turns, cache_key=cache_key, max_chars=v3_budget, tool_cap=8000)
-        if last_role == "user":
-            user_txt = (
-                "## Conversation Transcript\n\n"
-                + inline_ctx
-                + "\n\nRespond to the latest user message above."
-            )
-        else:
-            user_txt = (
-                "## Conversation Transcript\n\n"
-                + inline_ctx
-                + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
-            )
+        user_txt = (
+            "## Conversation Transcript\n\n"
+            + inline_ctx
+            + "\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed."
+        )
 
     if agent_type == "solo_agent_remote" and caps is not None:
         raw_rules.append({

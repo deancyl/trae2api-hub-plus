@@ -1,3 +1,32 @@
+## [1.15.2] - 2026-12-23
+
+### 优化与修复：修复 `v3` 长任务截断失忆、统一首→次轮缓存前缀、补充商业缓存对账与图片路由回归验证
+
+**白话总结**：
+1. **解决长任务“反复重读文档、忘掉刚读过的内容、漏掉文件卡片”**：此前 `v3/create_agent_task` 的上下文上限偏小（`120KB`），且工具输出只保留 `8,000` 字符、甚至连用户提示词也会被一刀砍断。Codex 读取 40KB 的插件文档时反复被截断、陷入重读死循环，还错过了末尾的原生可点击文件卡片指令 `:codex-file-citation{...}`（退化成不可点击的 `computer:///` 链接）。本次将 Max 模式上下文跑道扩至 `260KB`、工具输出上限扩至 `20KB`（截断时会明确告知已展示字符数），并不再截断用户提示词。
+2. **修复首轮 → 次轮缓存前缀不一致**：单条 `user` 的首轮请求也统一走 `## Conversation Transcript` 追加格式，与次轮保持字节级一致，稳住 Trae CN 商业 KV-Cache 前缀命中。
+3. **消除“缓存命中 0%”的界面误导**：Trae CN SSE 固定将 `cache_read_input_tokens` 屏蔽为 `0`，真正缓存命中只在官方商业账单接口 `/api/v1/commercial/get_session_usage` 返回。本次在看板副标题明确标注说明，并新增只读对账辅助函数 `fetch_commercial_session_usage()`。
+4. **实测确认带图轮次路由边界**：实网验证 `v3/create_agent_task` 会忽略内联图片（模型明确回复看不到图片），因此带图轮次（如 `view_image`）继续走 `v3/llm_utils_chat` 是必要的；同时补测确认旁路失效逻辑不会清空 `v3` 的 Epoch 锚点。
+
+**技术细节**：
+1. **`trae_v5_client.py`**：
+   - `v3_context_max_chars(use_max_mode=True)` 默认值由 `120000` 调整为 `260000`（支持 `TRAE_V3_CONTEXT_MAX_CHARS` 覆盖，范围 `16000..400000`；非 Max 保持 `52000`）。
+   - 新增 `v3_tool_cap(use_max_mode=False)`（支持 `TRAE_V3_TOOL_CAP` 覆盖，范围 `4000..48000`；默认 Max `20000`、标准 `12000`），替代 `build_v3_agent_request()` 内硬编码 `tool_cap=8000`。
+   - `_format_single_turn_stable()` 新增可选 `user_cap=None`（默认不截断 `user` 消息）；工具/助手输出截断文案明确标注 `(%d/%d chars shown — request a narrower line range/filter if you need the rest)`。
+   - `build_v3_agent_request()` 单条 `user` 首轮统一经 `_format_history_epoch()` 包装，消除 Turn 1 → Turn 2 前缀差异。
+   - 新增 `V3_COMMERCIAL_USAGE_URL` 与只读 `fetch_commercial_session_usage(account, session_id, timeout=10, client_meta=None)`。
+2. **`dashboard-v3.js`**：缓存命中构成卡片副标题补充 `（CN SSE 常屏蔽为 0，真实缓存见商业账单）`。
+3. **`trae_proxy.py` / `test_issue_solo_groups.py`**：`VERSION` 升至 `1.15.2` 并同步版本断言。
+4. **`test_v5_client.py`**：新增 4 项回归测试（单条 `user` 首→次轮前缀一致与防截断、Max `tool_cap`/预算防截断、160KB 无 Epoch Jump、`view_image` 旁路保留 `_V3_EPOCH_ANCHORS`）；对齐 `test_build_v3_agent_request_schema_and_mcp_tools` 断言至统一前缀契约。
+
+**实测验证结果**：
+- `py -3 -m unittest test_v5_client`：**104/104 PASS**
+- `py -3 -m unittest test_issue_solo_groups test_issue_solo_images test_protocol_drift`：**55/55 PASS**
+- `py -3 _test_trae.py`：**253/253 PASS**
+- `node --check dashboard-v3.js`：**OK**；`node test_issue_dashboard.js`：**55/55 PASS**；`node test_oauth_dashboard.js`：**29/29 PASS**
+- 实网验证 `fetch_commercial_session_usage()`（2 轮探针）：`input_token=14674`、`cache_read_token=9088`（61.9%）、`credits_float=0.47`
+- 实网验证 `v3/create_agent_task` 内联红块 PNG：模型明确回复看不到图片，确认保留 `v3/llm_utils_chat` 图片路由正确
+
 ## [1.15.1] - 2026-12-22
 
 ### 新增与修复：开放 4 个实测可用 CN 模型并拦截虚假 `max_mode` 引发的 `__max` 502 报错

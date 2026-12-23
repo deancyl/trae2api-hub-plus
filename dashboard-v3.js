@@ -141,7 +141,7 @@
         + chartCard('chartAccounts','账号用量','按 Token 排序 · 悬停看请求','ACCOUNTS','narrow')
         + chartCard('chartPerf','模型生成速度','tok/s · 仅统计有生成耗时的请求','SPEED','wide')
         + chartCard('chartCost','参考花费趋势','参考估算 · CNY (¥) · 非 Trae 官方账单','COST','wide')
-        + chartCard('chartCache','缓存命中构成','命中 / 未命中 Token','CACHE','narrow')
+        + chartCard('chartCache','缓存命中构成','命中 / 未命中 Token（CN SSE 常屏蔽为 0，真实缓存见商业账单）','CACHE','narrow')
         + chartCard('chartHeat','请求热力','最近 1000 条请求 · 星期 × 小时','HEAT','full')
         + '</div>');
       const oldDaily = $('dailyChartBody');

@@ -713,7 +713,10 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(body["user_input"]["messages"][0]["type"], "text")
         self.assertEqual(body["user_input"]["messages"][0]["text_content"], "Call get_magic")
         rc_vars = json.loads(body["render_context"]["variables"])
-        self.assertEqual(rc_vars["user_input"], "Call get_magic")
+        self.assertEqual(
+            rc_vars["user_input"],
+            "## Conversation Transcript\n\nUser: Call get_magic\n\nRespond to the latest user message above.",
+        )
         self.assertEqual(body["available_tool_list"], ["mcp_codex_get_magic"])
         self.assertEqual(body["mcp_tool_name"], {"codex": ["get_magic"]})
         self.assertEqual(len(body["mcp_tool_list"]), 1)
@@ -3695,6 +3698,98 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertTrue(P._cn_supports_max_mode({"max_mode": True, "context_window_tokens": {"dev": 256000, "max": 1000000}}))
         self.assertTrue(P._cn_supports_max_mode({"max_mode": True}))
         self.assertFalse(P._cn_supports_max_mode({"max_mode": True, "context_window_tokens": {"dev": 200000, "max": 0}}))
+
+    def test_v3_single_user_turn1_to_turn2_shares_exact_kv_cache_prefix_and_no_user_truncation(self):
+        """Even single-user Turn 1 -> Turn 2 on v3 MUST share an exact byte-for-byte transcript prefix
+        and MUST NOT truncate long user prompts (e.g. AGENTS.md + task instructions) at tool_cap=8000."""
+        long_user = ("U" * 10500) + "\nEND_USER_MARKER_1223"
+        t1_msgs = [{"role": "user", "content": long_user}]
+        t2_msgs = list(t1_msgs) + [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"ls"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok.txt"},
+        ]
+        b1, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash-1214", "messages": t1_msgs},
+            "deepseek-v4.1-flash-1214", session_key="t1-single-user-prefix",
+            store=self.store, use_max_mode=True,
+        )
+        b2, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash-1214", "messages": t2_msgs},
+            "deepseek-v4.1-flash-1214", session_key="t1-single-user-prefix",
+            store=self.store, use_max_mode=True,
+        )
+        ui1 = json.loads(b1["render_context"]["variables"])["user_input"]
+        ui2 = json.loads(b2["render_context"]["variables"])["user_input"]
+        self.assertTrue(ui1.startswith("## Conversation Transcript\n\nUser: "))
+        self.assertIn("END_USER_MARKER_1223", ui1)
+        self.assertIn("END_USER_MARKER_1223", ui2, "Long user prompt must NOT be truncated at tool_cap!")
+        prefix1 = ui1.rsplit("\n\nRespond to the latest user message above.", 1)[0]
+        self.assertTrue(
+            ui2.startswith(prefix1),
+            "Turn 2 tool prompt must start byte-for-byte with Turn 1 single-user transcript prefix!",
+        )
+
+    def test_v3_agent_tool_cap_and_max_mode_budget_prevent_premature_truncation_and_epoch_jump(self):
+        """Max-mode v3 MUST give >=240KB epoch runway and >=20KB tool_cap with explicit truncation notice,
+        preventing SKILL.md truncation loops and ~55K-token Epoch Jump amnesia."""
+        self.assertGreaterEqual(V5.v3_context_max_chars(use_max_mode=True), 240000)
+        self.assertEqual(V5.v3_context_max_chars(use_max_mode=False), 52000)
+        self.assertGreaterEqual(V5.v3_tool_cap(use_max_mode=True), 20000)
+
+        doc_15k = ("D" * 15000) + "\nEND_DOC_15K"
+        doc_30k = ("E" * 30000) + "\nEND_DOC_30K"
+        turns = [
+            {"role": "user", "content": "ROOT_DOC_MARKER_1223: Build Excel calculator"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"cat SKILL.md"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": doc_15k},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c2", "type": "function", "function": {"name": "exec_command", "arguments": '{"cmd":"cat BIG.md"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c2", "content": doc_30k},
+        ]
+        b, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash-1214", "messages": turns},
+            "deepseek-v4.1-flash-1214", session_key="max-tool-cap-test",
+            store=self.store, use_max_mode=True,
+        )
+        ui = json.loads(b["render_context"]["variables"])["user_input"]
+        self.assertIn("END_DOC_15K", ui, "15KB doc must NOT be truncated in Max mode")
+        self.assertIn("chars shown", ui, "30KB doc must carry explicit chars-shown truncation notice")
+
+    def test_v3_agent_large_history_160kb_does_not_epoch_jump_in_max_mode(self):
+        """A 160KB multi-turn Max-mode session must strictly append without triggering an Epoch Jump."""
+        turns = [{"role": "user", "content": "ROOT_NO_JUMP_1223"}]
+        for i in range(1, 12):
+            turns.append({"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"c{i}", "type": "function", "function": {"name": "exec_command", "arguments": f'{{"cmd":"step {i}"}}'}},
+            ]})
+            turns.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"STEP_{i}_" + ("X" * 14000)})
+        b, _, _, _ = V5.build_v3_agent_request(
+            self.acc, {"model": "DeepSeek-V4.1-Flash-1214", "messages": turns},
+            "deepseek-v4.1-flash-1214", session_key="no-jump-160kb",
+            store=self.store, use_max_mode=True,
+        )
+        ui = json.loads(b["render_context"]["variables"])["user_input"]
+        self.assertIn("ROOT_NO_JUMP_1223", ui)
+        self.assertIn("STEP_1_" + ("X" * 14000), ui, "Earliest 14KB tool output must NOT be evicted or truncated at 160KB in Max mode")
+        self.assertNotIn("earlier history compacted", ui)
+
+    def test_active_image_bypass_preserves_v3_epoch_anchor_for_followup_turn(self):
+        """When an active-image turn (e.g. view_image) routes to v3/llm_utils_chat and calls
+        invalidate_v5_session(), v3's epoch anchor MUST survive so the next text/tool turn resumes smoothly."""
+        skey = "img-bypass-anchor-keep"
+        cache_key = f"{self.acc.uid}::{skey}::deepseek-v4.1-flash-1214"
+        V5._set_v3_epoch_anchor(cache_key, 3)
+        V5.invalidate_v5_session(
+            self.acc, "deepseek-v4.1-flash-1214", session_key=skey,
+            payload={"model": "DeepSeek-V4.1-Flash-1214", "messages": [{"role": "user", "content": "check png"}]},
+            store=self.store,
+        )
+        self.assertEqual(V5._get_v3_epoch_anchor(cache_key), 3)
 
 
 if __name__ == "__main__":
