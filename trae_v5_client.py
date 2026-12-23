@@ -14,12 +14,15 @@ Replaces legacy /api/agent/v3/llm_utils_chat as the primary CN SOLO transport:
     multi-turn and tool_results continuations.
 """
 
+import base64
+import binascii
 from collections import OrderedDict
 import copy
 import hashlib
 import json
 import os
 import re
+import struct
 import threading
 import time
 import urllib.error
@@ -29,6 +32,8 @@ import uuid
 V5_GENERATE_URL = "https://trae-api-cn.mchost.guru/api/agent/v5/generate"
 V3_AGENT_CREATE_URL = "https://api5-normal.mchost.guru/api/agent/v3/create_agent_task"
 V3_COMMERCIAL_USAGE_URL = "https://api5-normal.mchost.guru/api/v1/commercial/get_session_usage"
+RESOURCE_UPLOAD_URL = "https://trae-api-cn.mchost.guru/api/ide/v1/get_resource_upload_url"
+RESOURCE_COMMIT_URL = "https://trae-api-cn.mchost.guru/api/ide/v1/commit_resource_upload_result"
 V5_MCP_SERVER_NAME = "codex"
 V5_MCP_PREFIX = "mcp_%s_" % V5_MCP_SERVER_NAME
 V5_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
@@ -73,6 +78,284 @@ def v5_strict():
     """Return True when TRAE_V5_STRICT=1/true/on/yes (block silent v3 fallback on v5 errors)."""
     raw = str(os.environ.get("TRAE_V5_STRICT", "0")).strip().lower()
     return raw in ("1", "true", "on", "yes")
+
+
+def v5_image_upload_enabled():
+    """Return True unless explicitly disabled via TRAE_V5_IMAGE_UPLOAD=0/false/off/no."""
+    raw = str(os.environ.get("TRAE_V5_IMAGE_UPLOAD", "1")).strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+_DATA_URI_IMG_RE = re.compile(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", re.S)
+_MIME_TO_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+_UPLOADED_IMAGE_CACHE_LOCK = threading.Lock()
+_UPLOADED_IMAGE_CACHE = OrderedDict()
+_UPLOADED_IMAGE_CACHE_TTL = 3600.0
+_UPLOADED_IMAGE_CACHE_MAX = 256
+
+
+def clear_uploaded_image_cache():
+    """Clear the in-memory SHA-256 -> Trae TOS image_id cache."""
+    with _UPLOADED_IMAGE_CACHE_LOCK:
+        _UPLOADED_IMAGE_CACHE.clear()
+
+
+def _parse_image_dimensions(raw_bytes):
+    """Parse (width, height) from PNG/GIF/WebP/JPEG headers using pure stdlib."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) < 10:
+        return (0, 0)
+    data = bytes(raw_bytes)
+    # PNG
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24 and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return (int(w), int(h))
+    # GIF
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+        w, h = struct.unpack("<HH", data[6:10])
+        return (int(w), int(h))
+    # WebP
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return (w, h)
+        if chunk == b"VP8L" and len(data) >= 25:
+            b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return (w, h)
+        if chunk == b"VP8 " and len(data) >= 30:
+            w, h = struct.unpack("<HH", data[26:30])
+            return (int(w & 0x3FFF), int(h & 0x3FFF))
+    # JPEG
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 1 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i:i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if seg_len >= 7:
+                    h, w = struct.unpack(">HH", data[i + 3:i + 7])
+                    return (int(w), int(h))
+                break
+            i += seg_len
+    return (0, 0)
+
+
+def _decode_data_uri_image(url):
+    """Decode a data:image/*;base64,... URI to (raw_bytes, mime, ext) or None."""
+    if not isinstance(url, str):
+        return None
+    m = _DATA_URI_IMG_RE.match(url.strip())
+    if not m:
+        return None
+    mime = m.group(1).lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    b64 = re.sub(r"\s+", "", m.group(2))
+    if not b64:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    ext = _MIME_TO_EXT.get(mime, "png")
+    return (raw, mime, ext)
+
+
+def _extract_image_url_from_part(part):
+    if not isinstance(part, dict):
+        return ""
+    ptype = str(part.get("type") or "").strip().lower()
+    if ptype in ("image_url", "input_image", "image") or "image_url" in part:
+        val = part.get("image_url")
+        if isinstance(val, dict):
+            return str(val.get("url") or "").strip()
+        if isinstance(val, str):
+            return val.strip()
+        if isinstance(part.get("url"), str):
+            return part["url"].strip()
+    return ""
+
+
+def _extract_active_turn_image_urls(payload):
+    """Collect inline image URLs from the active turn in chronological order."""
+    if not isinstance(payload, dict):
+        return []
+    msgs = [m for m in (payload.get("messages") or []) if isinstance(m, dict)]
+    if not msgs:
+        return []
+    idx = len(msgs) - 1
+    while idx >= 0 and str(msgs[idx].get("role") or "").strip().lower() in ("system", "developer"):
+        idx -= 1
+    if idx < 0:
+        return []
+    active_msgs = []
+    last_role = str(msgs[idx].get("role") or "").strip().lower()
+    if last_role == "tool":
+        while idx >= 0:
+            role = str(msgs[idx].get("role") or "").strip().lower()
+            if role == "tool":
+                active_msgs.append(msgs[idx])
+                idx -= 1
+            elif role in ("system", "developer"):
+                idx -= 1
+            else:
+                break
+        active_msgs.reverse()
+    else:
+        active_msgs.append(msgs[idx])
+    urls = []
+    for msg in active_msgs:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            u = _extract_image_url_from_part(part)
+            if u:
+                urls.append(u)
+    return urls
+
+
+def upload_image_resource(account, raw_bytes, content_type="image/png", timeout=30):
+    """Upload raw image bytes via Trae CN's official 3-step TOS flow and return image_id.
+
+    Flow (verified on Trae CN 3.4.42):
+      1. POST /api/ide/v1/get_resource_upload_url (biz_type="image")
+      2. PUT https://{upload_host}/{store_uri} with Authorization + Content-CRC32
+      3. POST /api/ide/v1/commit_resource_upload_result (when session_key is returned)
+    Cached in memory by (uid, sha256) with TTL to prevent redundant uploads across retries.
+    """
+    token = str(getattr(account, "token", "") or "").strip()
+    if not token:
+        raise RuntimeError("account access token is empty")
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("image payload is empty")
+    raw = bytes(raw_bytes)
+    uid = str(getattr(account, "uid", "") or "anon").strip()
+    digest = hashlib.sha256(raw).hexdigest()
+    ckey = (uid, digest)
+    now = time.monotonic()
+    with _UPLOADED_IMAGE_CACHE_LOCK:
+        cached = _UPLOADED_IMAGE_CACHE.get(ckey)
+        if cached and cached[1] > now:
+            _UPLOADED_IMAGE_CACHE.move_to_end(ckey)
+            return cached[0]
+        elif cached:
+            _UPLOADED_IMAGE_CACHE.pop(ckey, None)
+
+    w, h = _parse_image_dimensions(raw)
+    target = "%s_%dx%d.trae" % (uuid.uuid4().hex, w, h)
+    json_hdrs = {
+        "Authorization": "Cloud-IDE-JWT %s" % token,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    req_up = urllib.request.Request(
+        RESOURCE_UPLOAD_URL,
+        data=_encode_json_body({
+            "targets": [target],
+            "biz_type": "image",
+            "scale_param": {"width": w, "height": h},
+        }),
+        headers=json_hdrs,
+        method="POST",
+    )
+    with urllib.request.urlopen(req_up, timeout=timeout) as resp:
+        up_data = json.loads(resp.read().decode("utf-8", "replace"))
+    hosts = up_data.get("upload_hosts") or []
+    infos = up_data.get("store_infos") or []
+    if not hosts or not infos or not isinstance(infos[0], dict) or not infos[0].get("store_uri"):
+        raise RuntimeError("get_resource_upload_url returned invalid upload metadata")
+    host = str(hosts[0]).strip().rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        host = "https://" + host
+    info = infos[0]
+    store_uri = str(info["store_uri"]).strip()
+    put_url = "%s/%s" % (host, store_uri.lstrip("/"))
+    crc32_hex = "%08x" % (binascii.crc32(raw) & 0xFFFFFFFF)
+    put_hdrs = {
+        "Content-Type": str(content_type or "application/octet-stream"),
+        "Content-CRC32": crc32_hex,
+    }
+    if info.get("auth"):
+        put_hdrs["Authorization"] = str(info["auth"])
+    req_put = urllib.request.Request(put_url, data=raw, headers=put_hdrs, method="PUT")
+    with urllib.request.urlopen(req_put, timeout=timeout) as pr:
+        pr.read()
+    session_key = str(up_data.get("session_key") or "").strip()
+    if session_key:
+        req_commit = urllib.request.Request(
+            RESOURCE_COMMIT_URL,
+            data=_encode_json_body({
+                "oids": [store_uri],
+                "success_oids": [store_uri],
+                "session_key": session_key,
+                "biz_type": "image",
+            }),
+            headers=json_hdrs,
+            method="POST",
+        )
+        with urllib.request.urlopen(req_commit, timeout=timeout) as cr:
+            cr.read()
+
+    image_id = str(info.get("override_resource_id") or store_uri).strip()
+    if not image_id:
+        raise RuntimeError("image upload returned empty resource id")
+    with _UPLOADED_IMAGE_CACHE_LOCK:
+        _UPLOADED_IMAGE_CACHE[ckey] = (image_id, now + _UPLOADED_IMAGE_CACHE_TTL)
+        _UPLOADED_IMAGE_CACHE.move_to_end(ckey)
+        while len(_UPLOADED_IMAGE_CACHE) > _UPLOADED_IMAGE_CACHE_MAX:
+            _UPLOADED_IMAGE_CACHE.popitem(last=False)
+    return image_id
+
+
+def upload_active_turn_images(account, payload, timeout=30):
+    """Upload all inline data-URI images from the active turn and return deduped image_ids.
+
+    Raises ValueError if an active image part is not a decodable data URI so callers
+    can safely fall back to legacy inline-image transport without dropping images.
+    """
+    urls = _extract_active_turn_image_urls(payload)
+    if not urls:
+        return []
+    seen_sha = set()
+    image_ids = []
+    for url in urls:
+        decoded = _decode_data_uri_image(url)
+        if decoded is None:
+            raise ValueError("active image is not a decodable data:image/*;base64 URI")
+        raw, mime, _ = decoded
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in seen_sha:
+            continue
+        seen_sha.add(digest)
+        image_ids.append(upload_image_resource(account, raw, content_type=mime, timeout=timeout))
+    return image_ids
 
 
 def clear_agent_type_cache():
@@ -1190,7 +1473,7 @@ def _trailing_tool_messages(turns):
 
 def build_v5_request(account, payload, model_key, display_name=None, session_key=None, store=None,
                      force_fresh=False, agent_type_override=None, remote_agent_models=None,
-                     use_max_mode=False):
+                     use_max_mode=False, active_image_ids=None):
     """Build a /api/agent/v5/generate JSON request body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -1216,8 +1499,12 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
             state = store.find_by_tool_call_ids(trailing_tcids)
 
     # Case 1: Tool-results continuation on an active context_id
+    # When active_image_ids are present (e.g. view_image returned in role=tool),
+    # force a fresh turn so images ride inside input.user_message.messages instead
+    # of being silently lost inside text-only tool_results.
     if (
-        state is not None
+        not active_image_ids
+        and state is not None
         and state.context_id
         and state.history_id_list
         and trailing_tools
@@ -1270,6 +1557,8 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         state.user_message_id = umid
         state.agent_run_id = arid
         user_txt = _extract_text_content(turns[-1].get("content")) or "Continue."
+        msg_parts = [{"type": "image", "image_id": str(iid)} for iid in (active_image_ids or ())]
+        msg_parts.append({"type": "text", "text_content": user_txt})
         body = {
             "context_id": state.context_id,
             "history_id_list": list(state.history_id_list),
@@ -1281,7 +1570,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
             },
             "input": {
                 "user_message": {
-                    "messages": [{"type": "text", "text_content": user_txt}],
+                    "messages": msg_parts,
                 }
             },
         }
@@ -1365,6 +1654,8 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
     if caps is not None:
         run_context["capabilities"] = caps
 
+    fresh_msg_parts = [{"type": "image", "image_id": str(iid)} for iid in (active_image_ids or ())]
+    fresh_msg_parts.append({"type": "text", "text_content": user_txt})
     body = {
         "history_id_list": [],
         "turn": {
@@ -1375,7 +1666,7 @@ def build_v5_request(account, payload, model_key, display_name=None, session_key
         },
         "input": {
             "user_message": {
-                "messages": [{"type": "text", "text_content": user_txt}],
+                "messages": fresh_msg_parts,
             }
         },
         "run_context": run_context,
@@ -1480,7 +1771,7 @@ def _encode_json_body(obj):
 
 def open_v5_chat(account, payload, model_key, display_name=None, session_key=None,
                  timeout=180, client_meta=None, store=None, remote_agent_models=None,
-                 use_max_mode=False, before_send=None):
+                 use_max_mode=False, before_send=None, active_image_ids=None):
     """Open a streaming POST /api/agent/v5/generate request.
 
     Resilience:
@@ -1498,6 +1789,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
         display_name=display_name, session_key=session_key, store=used_store,
         remote_agent_models=remote_agent_models,
         use_max_mode=use_max_mode,
+        active_image_ids=active_image_ids,
     )
     if before_send is not None:
         before_send(body)
@@ -1516,6 +1808,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 agent_type_override=cur_agent,
                 remote_agent_models=remote_agent_models,
                 use_max_mode=False,
+                active_image_ids=active_image_ids,
             )
             if before_send is not None:
                 before_send(body_std)
@@ -1547,6 +1840,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
             agent_type_override=alt_agent,
             remote_agent_models=remote_agent_models,
             use_max_mode=False,
+            active_image_ids=active_image_ids,
         )
         if before_send is not None:
             before_send(body2)
@@ -1586,6 +1880,7 @@ def open_v5_chat(account, payload, model_key, display_name=None, session_key=Non
                 store=used_store, force_fresh=True,
                 remote_agent_models=remote_agent_models,
                 use_max_mode=use_max_mode,
+                active_image_ids=active_image_ids,
             )
             if before_send is not None:
                 before_send(body)
@@ -2124,7 +2419,7 @@ def build_v3_agent_headers(account, client_meta=None):
 def build_v3_agent_request(account, payload, model_key, display_name=None, session_key=None,
                            store=None, force_fresh=False, agent_type_override=None,
                            remote_agent_models=None, device_id=None, ide_version=None,
-                           use_max_mode=False):
+                           use_max_mode=False, active_image_ids=None):
     """Build a /api/agent/v3/create_agent_task JSON body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -2151,6 +2446,8 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
 
     def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None):
         msg_preview = str(billing_title or user_txt).strip() or "Continue."
+        ui_messages = [{"type": "image", "image_id": str(iid)} for iid in (active_image_ids or ())]
+        ui_messages.append({"type": "text", "text_content": msg_preview})
         body = {
             "conversation_id": conv_id,
             "session_id": conv_id,
@@ -2165,7 +2462,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "enable_decouple_model_extra_config": True,
             "user_input": {
                 "id": str(uuid.uuid4()),
-                "messages": [{"type": "text", "text_content": msg_preview}],
+                "messages": ui_messages,
             },
             "render_context": {
                 "variables": json.dumps({"user_input": user_txt}, ensure_ascii=False),
@@ -2299,7 +2596,7 @@ class V3AgentStreamResponse:
 
 def open_v3_agent_chat(account, payload, model_key, display_name=None, session_key=None,
                        timeout=180, client_meta=None, store=None, remote_agent_models=None,
-                       use_max_mode=False, before_send=None):
+                       use_max_mode=False, before_send=None, active_image_ids=None):
     """Open a streaming POST /api/agent/v3/create_agent_task request.
 
     Includes automatic stale-history recovery and HTTP 400 agent_type flip + cache.
@@ -2315,6 +2612,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
         remote_agent_models=remote_agent_models,
         device_id=dev_id, ide_version=ide_ver,
         use_max_mode=use_max_mode,
+        active_image_ids=active_image_ids,
     )
     if before_send is not None:
         before_send(body)
@@ -2343,6 +2641,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 device_id=headers.get("X-Device-Id") or "",
                 ide_version=headers.get("X-Ide-Version") or "3.4.38",
                 use_max_mode=use_max_mode,
+                active_image_ids=active_image_ids,
             )
             if before_send is not None:
                 before_send(body)
@@ -2373,6 +2672,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                     device_id=headers_std.get("X-Device-Id") or "",
                     ide_version=headers_std.get("X-Ide-Version") or "3.4.38",
                     use_max_mode=False,
+                    active_image_ids=active_image_ids,
                 )
                 if before_send is not None:
                     before_send(body_std)
@@ -2412,6 +2712,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                 device_id=headers2.get("X-Device-Id") or "",
                 ide_version=headers2.get("X-Ide-Version") or "3.4.38",
                 use_max_mode=False,
+                active_image_ids=active_image_ids,
             )
             if before_send is not None:
                 before_send(body2)

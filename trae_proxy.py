@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.15.5"
+VERSION = "1.16.0"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7900,10 +7900,28 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         trae_v5_client.payload_has_active_turn_images(payload)
         if trae_v5_client is not None else False
     )
+    active_image_ids = None
+    if (
+        has_active_img
+        and trae_v5_client is not None
+        and trae_v5_client.v5_enabled()
+        and trae_v5_client.v5_image_upload_enabled()
+    ):
+        try:
+            active_image_ids = trae_v5_client.upload_active_turn_images(
+                account, payload, timeout=min(45, max(15, timeout // 3))
+            ) or None
+            if active_image_ids:
+                log("solo: uploaded %d active image(s) to Trae TOS for native v5/v3_agent vision on '%s'"
+                    % (len(active_image_ids), model_key), level="INFO", tag="chat")
+        except Exception as exc:
+            active_image_ids = None
+            log("solo: active image upload failed on '%s' (%s) -> fallback to v3/llm_utils_chat"
+                % (model_key, str(exc)[:160]), level="WARN", tag="chat")
     use_v5 = (
         trae_v5_client is not None
         and trae_v5_client.v5_enabled()
-        and not has_active_img
+        and (not has_active_img or bool(active_image_ids))
     )
     if use_v5:
         uid = str(getattr(account, "uid", "") or "").strip()
@@ -7946,6 +7964,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                     remote_agent_models=SOLO_AGENT_ONLY,
                     use_max_mode=_cn_use_max,
                     before_send=_check_outbound_context,
+                    active_image_ids=active_image_ids,
                 ), "v5")
             except urllib.error.HTTPError as exc:
                 raw = b""
@@ -8004,6 +8023,7 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
                 remote_agent_models=SOLO_AGENT_ONLY,
                 use_max_mode=_cn_use_max,
                 before_send=_check_outbound_context,
+                active_image_ids=active_image_ids,
             ), "v3_agent")
         except urllib.error.HTTPError as exc:
             raw = b""

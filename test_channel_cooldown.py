@@ -139,7 +139,8 @@ class TestChannelCooldownAndRetryAfter(unittest.TestCase):
             b"event:done\n",
             b'data:{"finish_reason":"stop"}\n\n',
         ])
-        with mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "0"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
              mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
              mock.patch.object(P, "_open_solo_chat_fallback", return_value=err_resp), \
              mock.patch.object(V5, "invalidate_v5_session") as inv_mock:
@@ -167,7 +168,8 @@ class TestChannelCooldownAndRetryAfter(unittest.TestCase):
             b'data:{"response":" square","finish_reason":"stop"}\n\n',
             b"data:[DONE]\n\n",
         ])
-        with mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "0"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
              mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
              mock.patch.object(P, "_open_solo_chat_fallback", return_value=ok_resp), \
              mock.patch.object(V5, "invalidate_v5_session") as inv_mock:
@@ -189,7 +191,8 @@ class TestChannelCooldownAndRetryAfter(unittest.TestCase):
                 ]}
             ],
         }
-        with mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "0"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
              mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
              mock.patch.object(P, "_open_solo_chat_fallback") as fb_mock:
             with self.assertRaises(P.ProviderRateLimit) as cm:

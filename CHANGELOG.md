@@ -1,3 +1,38 @@
+## [1.16.0] - 2026-12-23
+
+### 新特性与根治：接入 Trae CN 3.4.42 官方三步 TOS 图片上传，`v5/generate` 与 `v3/create_agent_task` 原生看图彻底摆脱 `v3/llm_utils_chat` `4011` 限流
+
+**白话总结**：
+1. **彻底根治 Codex 看图（`view_image` / `excel_screen_capture`）必撞 `429 / 4011` 的问题**：从 Trae CN 3.4.42 桌面端逆向并实网验证了官方新版传图协议——不再把 base64 图片塞进已经持续限流的旧接口 `v3/llm_utils_chat`，而是先通过官方 3 步接口把图片传到 Trae 图片存储拿回 `image_id`，再直接随主通道（`v5/generate` 或 `v3/create_agent_task`）发给模型。
+2. **原生支持工具调用 + 看图同回合闭环 & 重复图秒命中缓存**：实测 `DeepSeek-V4.1-Flash-1214`、`DeepSeek-V4.1-Flash`、`Kuka-T` 均能准确识别图片颜色与触发 MCP 工具调用；按 `(uid, sha256)` 做内存 LRU 缓存（TTL 1 小时），同一张截图重试或续聊不会重复上传。
+3. **保留安全回退与一键开关**：如遇非 data-URI 外链图片或上传失败，自动降级至原有 `v3/llm_utils_chat` 路径；可通过环境变量 `TRAE_V5_IMAGE_UPLOAD=0` 一键回滚旧行为。
+
+**技术细节**：
+1. **`trae_v5_client.py`**（零第三方依赖，纯 Python 标准库实现）：
+   - 新增 `RESOURCE_UPLOAD_URL`（`https://trae-api-cn.mchost.guru/api/ide/v1/get_resource_upload_url`）、`RESOURCE_COMMIT_URL`（`https://trae-api-cn.mchost.guru/api/ide/v1/commit_resource_upload_result`）与 `v5_image_upload_enabled()`（默认开启，`TRAE_V5_IMAGE_UPLOAD=0` 关闭）。
+   - 新增 `_parse_image_dimensions()`（纯 stdlib 解析 PNG / GIF / WebP / JPEG 宽高，兜底 `(0, 0)`）、`_decode_data_uri_image()`、`_extract_active_turn_image_urls()`（对齐 `payload_has_active_turn_images()`，跳过尾部 `system`/`developer` 提示）。
+   - 新增 `upload_image_resource()`（官方 3 步流程：`get_resource_upload_url` → `PUT` 携带 `Authorization` / `Content-CRC32` / `Content-Type` → 含 `session_key` 时 `commit_resource_upload_result`，优先返回 `override_resource_id or store_uri`，带 256 条 / 3600s `(uid, sha256)` 内存 LRU 缓存）与 `upload_active_turn_images()`（按 SHA-256 批次去重）。
+   - `build_v5_request()` / `open_v5_chat()` 与 `build_v3_agent_request()` / `open_v3_agent_chat()` 新增可选参数 `active_image_ids=None` 并贯穿全部重试分支：在 `input.user_message.messages` / `user_input.messages` 文本前前置 `{"type": "image", "image_id": ...}`；`build_v5_request()` 在带 `active_image_ids` 时跳过纯文本 `tool_results` 分支改走 `fresh`，避免工具返回的图片被静默丢弃。
+2. **`trae_proxy.py`**：
+   - `VERSION` 升至 `1.16.0`。
+   - `_open_solo_upstream()` 在当前回合含内联图片且开启 `TRAE_V5_IMAGE_UPLOAD` 时优先上传拿到 `active_image_ids` 并保持 `use_v5=True` 走 `v5/generate` / `v3/create_agent_task`；上传失败则记 `WARN` 并平滑回退 `v3/llm_utils_chat`。
+3. **`test_v5_image_upload.py` / `test_channel_cooldown.py` / `test_issue_solo_groups.py`**：
+   - 新增 6 项 TDD 回归单测（尺寸解析、data-URI 解码、3 步上传与 SHA-256 缓存、工具批去重、前置 `image_id` 与强制 `fresh`、旧通道冷却期间绕过成功与失败回退）。
+   - `test_channel_cooldown.py` 中 3 项旧通道回退单测显式固定 `TRAE_V5_IMAGE_UPLOAD=0`；`test_issue_solo_groups.py` 版本断言同步至 `1.16.0`。
+
+**实测验证结果**：
+- **官方接口实网探针（Codex 空闲期间）**：
+  - `get_resource_upload_url` → `PUT` → `commit_resource_upload_result` → `get_resource_url` 全链路 **HTTP 200**。
+  - `v5/generate` + `image_id`：`deepseek-v4.1-flash` (`2375ms`) → `左半部分是绿色，右半部分是蓝色。`；`deepseek-v4.1-flash-1214` (`1858ms`) → `左半边是亮黄色，右半边是品红色（洋红/亮紫粉）。`
+  - `v3/create_agent_task` + `image_id`：`deepseek-v4.1-flash-1214` (`1718ms`) → `左半边是青色（cyan），右半边是橙色（orange）。`；带 MCP 工具 (`3813ms`) → 正确发起 `run_mcp {"args":{"left":"#00FFFF","right":"#FFA500"}}`；`Kuka-T` → `左边是红色，右边是蓝色。`
+- **端到端网关实测（模拟 Codex Desktop `/v1/responses` + `view_image`）**：
+  - `POST http://127.0.0.1:8791/v1/responses`（`DeepSeek-V4.1-Flash-1214` + `function_call_output` 内联紫/绿 PNG + `tools`）→ **HTTP 200**（`3282ms`），回复 `左半是紫色，右半是亮绿色。`，`usage.jsonl` 确认 `engine: "v3"`（完全绕过 `v3_llm_utils`）。
+- **自动化回归**：
+  - `py -3 -m unittest test_v5_image_upload test_epoch_agents_pin test_context_estimate_images test_channel_cooldown test_v5_client test_issue_solo_groups test_issue_solo_images test_issue_empty_cooldown test_protocol_drift`：**188/188 PASS**（`29.796s`）
+  - `py -3 _test_trae.py`：**253/253 PASS**（`1.1s`）
+  - `py -3 test_issue_solo.py`：**52/52 PASS**
+- **实机重启探针**：`GET http://127.0.0.1:8791/health` → **HTTP 200**（`version="1.16.0"`, `accounts=1`, `accounts_ready=1`）；未登录 `GET /diagnostics/drift` → **HTTP 401**
+
 ## [1.15.5] - 2026-12-23
 
 ### 修复：epoch 压缩时永久置顶保留 `AGENTS.md` / `<INSTRUCTIONS>`，解决长会话丢失 `:codex-file-citation` 等全局规范
