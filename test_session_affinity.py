@@ -75,6 +75,14 @@ class SessionAffinityScope(unittest.TestCase):
         self.assertNotEqual(other, first)
         self.assertTrue(unscoped.startswith("pfx-"), unscoped)
 
+    def test_prescoped_session_key_is_not_double_wrapped(self):
+        prescoped = (("raw", "key-a"), "shared")
+        got = self.open(session_key=prescoped, session_scope=("raw", "key-a"))
+        self.assertEqual(got, prescoped)
+        # Mismatched scope must still re-wrap to preserve caller isolation
+        other = self.open(session_key=prescoped, session_scope=("raw", "key-b"))
+        self.assertEqual(other, (("raw", "key-b"), prescoped))
+
     def test_handler_helpers_namespace_by_key_id(self):
         handler = P.Handler.__new__(P.Handler)
         handler.key_entry = {"id": "key-a"}

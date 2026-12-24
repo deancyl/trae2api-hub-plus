@@ -821,12 +821,11 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(V5.resolve_v5_agent_type("future-v3-model"), "solo_agent_remote")
         V5.clear_agent_type_cache()
 
-    def test_v3_agent_tool_turns_group_3_turns_then_rotate_preventing_4000105(self):
-        """Stateless/tool turns on the same Codex session share a session_id for up to 3 turns
-        (grouping child commands under one Trae billing project row), then auto-rotate on turn 4
-        before Trae's 4000105 (missing history count exceeded) threshold."""
-        if hasattr(V5, "reset_v3_session_groups"):
-            V5.reset_v3_session_groups()
+    def test_v3_agent_tool_turns_keep_same_session_id_and_echo_missing_history(self):
+        """Stateless/tool turns on the same Codex session keep ONE deterministic session_id,
+        always pin the root project title, and echo the previous turn's `history_data` objects
+        in `missing_history` so Trae keeps all turns under one billing row with zero 4000105."""
+        V5.reset_v3_session_groups()
         payload = {
             "model": "MiniMax-M4",
             "messages": [
@@ -840,24 +839,84 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         }
         sids = []
         titles = []
-        for _ in range(4):
-            b, _, _, _ = V5.build_v3_agent_request(
+        seen_mh = []
+        for idx in range(6):
+            b, st, _, _ = V5.build_v3_agent_request(
                 self.acc, payload, "minimax-m4", session_key="codex-long-thread", store=self.store,
             )
             sids.append(b["session_id"])
             titles.append(b["user_input"]["messages"][0]["text_content"])
-        # Turns 1..3 grouped under 1 session_id; Turn 4 rotates to a fresh session_id
-        self.assertEqual(sids[0], sids[1])
-        self.assertEqual(sids[1], sids[2])
-        self.assertNotEqual(sids[2], sids[3], "Turn 4 must auto-rotate session_id to avoid Trae 4000105")
-        # Turn 1 parent row title must be the real project goal, never <environment_context>
-        self.assertIn("Build a Three.js rain scene", titles[0])
-        self.assertNotIn("<environment_context", titles[0])
-        # Child turns (2..3) show the concrete command/step, never <environment_context>
-        self.assertIn("git status", titles[1])
-        self.assertNotIn("<environment_context", titles[1])
-        # Turn 4 starts a new parent row, so it restores the real project goal
-        self.assertIn("Build a Three.js rain scene", titles[3])
+            seen_mh.append(b.get("missing_history"))
+            # Simulate SSE event:history carrying history_data back through iter_v3_agent_deltas
+            fake_stream = FakeStream([
+                "event:history\n",
+                'data:{"history_data":{"history_id":"hid_%d","source":"llm_default"}}\n' % idx,
+                "event:thought\n",
+                'data:{"thought":"step %d ok"}\n' % idx,
+                "event:turn_completion\n",
+                'data:{"finish_reason":"stop"}\n',
+            ])
+            list(V5.iter_v3_agent_deltas(V5.V3AgentStreamResponse(
+                fake_stream, st, {}, turn_count=len(payload["messages"]), store=self.store,
+            )))
+        # All 6 turns share ONE deterministic session_id (no Turn 4 fragmentation!)
+        self.assertEqual(len(set(sids)), 1)
+        # First turn has no missing_history yet; turns 2..6 echo the previous turn's history_data incrementally
+        self.assertIsNone(seen_mh[0])
+        for i in range(1, 6):
+            self.assertEqual([h["history_id"] for h in (seen_mh[i] or [])], [f"hid_{i - 1}"])
+        # Every turn keeps the real project goal as title (never raw tool calls like `apply_patch {"input"`)
+        for title in titles:
+            self.assertIn("Build a Three.js rain scene", title)
+            self.assertNotIn("<environment_context", title)
+            self.assertNotIn("git status", title)
+
+    def test_v3_agent_4000105_rotates_session_and_retries_transparently_once(self):
+        """If a restarted gateway lost in-memory `missing_history` and hits 4000105 before
+        emitting any content, iter_v3_agent_deltas rotates session_id and retries once transparently."""
+        V5.reset_v3_session_groups()
+        skey = "codex-restart-4000105"
+        payload = {"model": "DeepSeek-V4.1-Flash-1214", "messages": [{"role": "user", "content": "Hello"}]}
+        b1, st1, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "deepseek-v4.1-flash-1214", session_key=skey, store=self.store,
+        )
+        old_sid = b1["session_id"]
+        err_stream = FakeStream([
+            "event:error\n",
+            'data:{"code":4000105,"message":"missing history count exceeded for session ' + old_sid + '"}\n',
+        ])
+        ok_stream = FakeStream([
+            "event:history\n",
+            'data:{"history_data":{"history_id":"hid_rot_1","source":"llm_default"}}\n',
+            "event:thought\n",
+            'data:{"thought":"recovered"}\n',
+            "event:turn_completion\n",
+            'data:{"finish_reason":"stop"}\n',
+        ])
+        rotated = {}
+
+        def _retry():
+            b2, st2, _, _ = V5.build_v3_agent_request(
+                self.acc, payload, "deepseek-v4.1-flash-1214",
+                session_key=skey, store=self.store, force_fresh=True, rotate_session=True,
+            )
+            rotated["sid"] = b2["session_id"]
+            rotated["mh"] = b2.get("missing_history")
+            return V5.V3AgentStreamResponse(ok_stream, st2, {}, turn_count=1, store=self.store)
+
+        out = list(V5.iter_v3_agent_deltas(V5.V3AgentStreamResponse(
+            err_stream, st1, {}, turn_count=1, store=self.store, rotate_retry_fn=_retry,
+        )))
+        text = "".join(d.get("content", "") for d, _, _ in out if isinstance(d, dict))
+        self.assertEqual(text, "recovered")
+        self.assertNotEqual(rotated["sid"], old_sid)
+        self.assertIsNone(rotated["mh"])
+        # Next turn stays on the newly rotated session_id with incremental missing_history
+        b3, _, _, _ = V5.build_v3_agent_request(
+            self.acc, payload, "deepseek-v4.1-flash-1214", session_key=skey, store=self.store,
+        )
+        self.assertEqual(b3["session_id"], rotated["sid"])
+        self.assertEqual([h["history_id"] for h in (b3.get("missing_history") or [])], ["hid_rot_1"])
 
     def test_v3_agent_4031_maps_to_429_with_readable_quota_message(self):
         """Trae 4031 (daily activity quota limit with empty message & JSON extra) maps to HTTP 429
@@ -1004,6 +1063,9 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=hop2) as m_open:
             out = list(P._solo_deltas(resp))
         self.assertEqual(m_open.call_count, 1)
+        sent_body = json.loads(m_open.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(sent_body["conversation_id"], "a" * 24)
+        self.assertEqual(sent_body["session_id"], "a" * 24)
         tcs = [d["tool_calls"] for d, _, _ in out if isinstance(d, dict) and d.get("tool_calls")]
         self.assertEqual(len(tcs), 1)
         self.assertEqual(tcs[0][0]["function"]["name"], "exec_command")
@@ -1240,15 +1302,16 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         )
         self.assertNotIn("mode_type", b_std)
 
-    def test_v3_agent_user_followup_respects_3_turn_session_cap_preventing_4000105(self):
-        """Pure-chat multi-turn user_followup must ALSO respect the 3-turn-per-session_id cap
-        and rotate to a fresh session_id on Turn 4 instead of reusing the same session_id into 4000105."""
+    def test_v3_agent_user_followup_keeps_same_session_and_echoes_missing_history(self):
+        """Pure-chat multi-turn user_followup keeps ONE session_id beyond Turn 3 and echoes
+        incremental `missing_history` from the previous turn so Trae never raises 4000105."""
         V5.reset_v3_session_groups()
-        skey = "pure-chat-4turns"
+        skey = "pure-chat-6turns"
         msgs = [{"role": "user", "content": "Turn 1 goal"}]
         sids = []
         modes = []
-        for t in range(1, 5):
+        seen_mh = []
+        for t in range(1, 7):
             if t > 1:
                 msgs.append({"role": "assistant", "content": f"Reply {t-1}"})
                 msgs.append({"role": "user", "content": f"Turn {t} followup"})
@@ -1258,15 +1321,30 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
             )
             sids.append(body["session_id"])
             modes.append(meta["mode"])
-            # Simulate server returning history_ids and persisting session state
-            st.history_id_list.append(f"hid_{t}_u")
-            st.history_id_list.append(f"hid_{t}_a")
-            st.turn_count = len(msgs)
-            self.store.put(st)
-        self.assertEqual(sids[0], sids[1])
-        self.assertEqual(sids[1], sids[2])
-        self.assertNotEqual(sids[2], sids[3], "Turn 4 user_followup MUST rotate session_id to avoid 4000105")
-        self.assertEqual(modes[3], "fresh")
+            seen_mh.append(body.get("missing_history"))
+            # Simulate server returning history_data objects & persisting session state
+            fake_stream = FakeStream([
+                "event:history\n",
+                'data:{"history_data":{"history_id":"hid_%d_u","source":"user_input"}}\n' % t,
+                "event:history\n",
+                'data:{"history_data":{"history_id":"hid_%d_a","source":"llm_default"}}\n' % t,
+                "event:thought\n",
+                'data:{"thought":"Reply %d"}\n' % t,
+                "event:turn_completion\n",
+                'data:{"finish_reason":"stop"}\n',
+            ])
+            list(V5.iter_v3_agent_deltas(V5.V3AgentStreamResponse(
+                fake_stream, st, {}, turn_count=len(msgs), store=self.store,
+            )))
+        self.assertEqual(len(set(sids)), 1)
+        self.assertEqual(modes[0], "fresh")
+        self.assertEqual(modes[1:], ["user_followup"] * 5)
+        self.assertIsNone(seen_mh[0])
+        for t in range(2, 7):
+            self.assertEqual(
+                [h["history_id"] for h in (seen_mh[t - 1] or [])],
+                [f"hid_{t - 1}_u", f"hid_{t - 1}_a"],
+            )
 
     def test_v3_agent_epoch_compaction_pins_real_root_goal_not_environment_context(self):
         """When a long Codex thread exceeds max_chars and rebases its epoch anchor,

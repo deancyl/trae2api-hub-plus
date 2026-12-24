@@ -729,24 +729,42 @@ def v3_tool_cap(use_max_mode=False):
 _V3_EPOCH_LOCK = threading.Lock()
 _V3_EPOCH_ANCHORS = OrderedDict()  # cache_key -> anchor_turn_idx
 _V3_SESSION_GROUPS = OrderedDict()  # cache_key -> [session_id, used_count]
+_V3_LAST_HISTORY_DATA = OrderedDict()  # cache_key -> (session_id, [history_data_dicts])
+_V3_MISSING_HISTORY_MAX_BYTES = 512 * 1024
+_V3_MISSING_HISTORY_MAX_SESSIONS = 256
+_V3_SESSION_ID_MAX_ENTRIES = 512
 
 
 def _v3_session_group_max_turns():
+    """Optional override for legacy turn-capped session rotation (0 = unlimited, default).
+
+    By default Trae CN v3/create_agent_task keeps ONE deterministic session_id for the
+    entire Codex thread and echoes incremental `missing_history` (the previous turn's
+    `history_data` objects) so Trae neither raises 4000105 on Turn 4 nor fragments a
+    single project into multiple billing rows.
+    """
     raw = str(os.environ.get("TRAE_V3_SESSION_GROUP_MAX_TURNS") or "").strip()
+    if not raw:
+        return 0
     try:
-        v = int(raw) if raw else 3
-        return max(1, min(3, v))
+        v = int(raw)
+        if v <= 0:
+            return 0
+        return max(1, min(50, v))
     except Exception:
-        return 3
+        return 0
 
 
-def _alloc_v3_session_id(cache_key, force_fresh=False):
-    """Allocate a session_id for v3/create_agent_task.
+def _alloc_v3_session_id(cache_key, force_fresh=False, rotate_session=False):
+    """Allocate a sticky deterministic session_id for v3/create_agent_task.
 
-    Trae CN's billing table groups child commands under one parent [+] project row
-    by session_id, and empirically accepts up to 3 stateless create_agent_task turns
-    per session_id before raising 4000105 (missing history count exceeded) on turn 4.
-    Grouping 3 turns per session_id cuts visible billing rows by 3x with zero 4000105.
+    Trae CN's billing table groups all commands under one parent [+] project row
+    by session_id. Previously we rotated every 3 turns to dodge 4000105 (missing
+    history count exceeded); echoing the prior turn's `history_data` objects in
+    `missing_history` eliminates 4000105 indefinitely while keeping a single
+    project row and high KV-cache hit rate (94-97%).
+    `rotate_session=True` is only used when recovering from an actual 4000105
+    (e.g. after a gateway restart lost in-memory `missing_history`).
     Returns (session_id, slot_index_1_based).
     """
     override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
@@ -757,20 +775,37 @@ def _alloc_v3_session_id(cache_key, force_fresh=False):
     max_turns = _v3_session_group_max_turns()
     with _V3_EPOCH_LOCK:
         entry = _V3_SESSION_GROUPS.get(cache_key)
-        if not force_fresh and entry is not None and entry[1] < max_turns:
-            entry[1] += 1
+        if rotate_session:
+            sid = uuid.uuid4().hex[:24]
+            _V3_SESSION_GROUPS[cache_key] = [sid, 1]
             _V3_SESSION_GROUPS.move_to_end(cache_key)
-            return entry[0], entry[1]
-        sid = uuid.uuid4().hex[:24]
+            _V3_LAST_HISTORY_DATA.pop(cache_key, None)
+            while len(_V3_SESSION_GROUPS) > _V3_SESSION_ID_MAX_ENTRIES:
+                _V3_SESSION_GROUPS.popitem(last=False)
+            return sid, 1
+        if entry is not None:
+            if max_turns == 0 or entry[1] < max_turns:
+                entry[1] += 1
+                _V3_SESSION_GROUPS.move_to_end(cache_key)
+                return entry[0], entry[1]
+            # Explicit env cap reached: rotate to a fresh session_id
+            sid = uuid.uuid4().hex[:24]
+            _V3_SESSION_GROUPS[cache_key] = [sid, 1]
+            _V3_SESSION_GROUPS.move_to_end(cache_key)
+            _V3_LAST_HISTORY_DATA.pop(cache_key, None)
+            while len(_V3_SESSION_GROUPS) > _V3_SESSION_ID_MAX_ENTRIES:
+                _V3_SESSION_GROUPS.popitem(last=False)
+            return sid, 1
+        sid = _deterministic_oid(cache_key)
         _V3_SESSION_GROUPS[cache_key] = [sid, 1]
         _V3_SESSION_GROUPS.move_to_end(cache_key)
-        while len(_V3_SESSION_GROUPS) > 512:
+        while len(_V3_SESSION_GROUPS) > _V3_SESSION_ID_MAX_ENTRIES:
             _V3_SESSION_GROUPS.popitem(last=False)
         return sid, 1
 
 
 def _try_reuse_v3_session_id(cache_key, expected_sid):
-    """Attempt to consume 1 slot on expected_sid for native user_followup without exceeding max_turns."""
+    """Consume 1 turn slot on expected_sid for native user_followup."""
     override_cid = str(os.environ.get("TRAE_V5_CONVERSATION_ID") or "").strip()
     if override_cid:
         return True
@@ -780,17 +815,64 @@ def _try_reuse_v3_session_id(cache_key, expected_sid):
     with _V3_EPOCH_LOCK:
         entry = _V3_SESSION_GROUPS.get(cache_key)
         if entry is not None and entry[0] == expected_sid:
-            if entry[1] < max_turns:
+            if max_turns == 0 or entry[1] < max_turns:
                 entry[1] += 1
                 _V3_SESSION_GROUPS.move_to_end(cache_key)
                 return True
             return False
-        # State came from before group tracking or external seed: allow 1 more turn up to max_turns
-        if max_turns >= 2:
+        if entry is None:
             _V3_SESSION_GROUPS[cache_key] = [expected_sid, 2]
             _V3_SESSION_GROUPS.move_to_end(cache_key)
             return True
         return False
+
+
+def _get_v3_missing_history(cache_key, session_id):
+    """Return incremental `history_data` objects cached from the previous turn of session_id."""
+    if not cache_key or not session_id:
+        return []
+    with _V3_EPOCH_LOCK:
+        entry = _V3_LAST_HISTORY_DATA.get(cache_key)
+        if not entry or entry[0] != session_id or not entry[1]:
+            return []
+        _V3_LAST_HISTORY_DATA.move_to_end(cache_key)
+        return list(entry[1])
+
+
+def _set_v3_missing_history(cache_key, session_id, history_data_list):
+    """Store the latest completed turn's `history_data` objects for incremental `missing_history`."""
+    if not cache_key or not session_id or not history_data_list:
+        return
+    clean = [hd for hd in history_data_list if isinstance(hd, dict) and hd.get("history_id")]
+    if not clean:
+        return
+    try:
+        raw_bytes = len(json.dumps(clean, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        return
+    if raw_bytes > _V3_MISSING_HISTORY_MAX_BYTES:
+        return
+    with _V3_EPOCH_LOCK:
+        _V3_LAST_HISTORY_DATA[cache_key] = (session_id, clean)
+        _V3_LAST_HISTORY_DATA.move_to_end(cache_key)
+        while len(_V3_LAST_HISTORY_DATA) > _V3_MISSING_HISTORY_MAX_SESSIONS:
+            _V3_LAST_HISTORY_DATA.popitem(last=False)
+
+
+def _rotate_v3_session_id(cache_key):
+    """Force-rotate the v3 session_id after an unrecovered 4000105 missing-history error."""
+    if not cache_key:
+        return ""
+    sid, _ = _alloc_v3_session_id(cache_key, rotate_session=True)
+    return sid
+
+
+def _is_v3_missing_history_exceeded(code, msg):
+    code_s = str(code or "").strip()
+    if code_s == "4000105":
+        return True
+    low = str(msg or "").lower()
+    return "4000105" in low or "missing history count exceeded" in low
 
 
 def _invalidate_v3_session_group(cache_key):
@@ -798,6 +880,7 @@ def _invalidate_v3_session_group(cache_key):
         return
     with _V3_EPOCH_LOCK:
         _V3_SESSION_GROUPS.pop(cache_key, None)
+        _V3_LAST_HISTORY_DATA.pop(cache_key, None)
 
 
 def fetch_commercial_session_usage(account, session_id, timeout=10, client_meta=None):
@@ -837,6 +920,7 @@ def fetch_commercial_session_usage(account, session_id, timeout=10, client_meta=
 def reset_v3_session_groups():
     with _V3_EPOCH_LOCK:
         _V3_SESSION_GROUPS.clear()
+        _V3_LAST_HISTORY_DATA.clear()
 
 
 def _get_v3_epoch_anchor(cache_key):
@@ -2419,7 +2503,7 @@ def build_v3_agent_headers(account, client_meta=None):
 def build_v3_agent_request(account, payload, model_key, display_name=None, session_key=None,
                            store=None, force_fresh=False, agent_type_override=None,
                            remote_agent_models=None, device_id=None, ide_version=None,
-                           use_max_mode=False, active_image_ids=None):
+                           use_max_mode=False, active_image_ids=None, rotate_session=False):
     """Build a /api/agent/v3/create_agent_task JSON body and session metadata.
 
     Returns (body_dict, state_obj, full_to_orig, meta_dict).
@@ -2444,7 +2528,7 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     effort_val = extract_normalized_effort(payload)
     max_mode_active = bool(use_max_mode) and v3_max_mode_enabled()
 
-    def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None):
+    def _base_body(conv_id, user_txt, raw_rules=None, history_ids=None, billing_title=None, missing_history=None):
         msg_preview = str(billing_title or user_txt).strip() or "Continue."
         ui_messages = [{"type": "image", "image_id": str(iid)} for iid in (active_image_ids or ())]
         ui_messages.append({"type": "text", "text_content": msg_preview})
@@ -2475,6 +2559,8 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             body["reasoning_effort_level"] = effort_val
         if history_ids:
             body["history_id_list"] = list(history_ids)
+        if missing_history:
+            body["missing_history"] = list(missing_history)
         if raw_rules:
             body["raw_rules"] = raw_rules
         if caps is not None:
@@ -2483,10 +2569,10 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             body["mcp_tool_list"] = caps["mcp_tools"]
         return body
 
-    # Case 1: Native multi-turn user follow-up using cached history_id_list
-    # Must also obey the 3-turn-per-session_id cap to prevent Trae 4000105 on Turn 4.
+    # Case 1: Native multi-turn user follow-up using cached history_id_list + incremental missing_history
     if (
-        state is not None
+        not rotate_session
+        and state is not None
         and state.history_id_list
         and last_role == "user"
         and state.turn_count > 0
@@ -2509,14 +2595,21 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
                 "content": "Never call ExperienceRecall. Always call the provided MCP tools directly.",
                 "rule_type": "always_apply",
             })
-        body = _base_body(state.conversation_id, user_txt, raw_rules=raw_rules, history_ids=state.history_id_list)
+        root_title = _first_user_preview(turns, max_chars=240) or user_txt
+        missing_hist = _get_v3_missing_history(cache_key, state.conversation_id)
+        body = _base_body(
+            state.conversation_id, user_txt,
+            raw_rules=raw_rules, history_ids=state.history_id_list,
+            billing_title=root_title, missing_history=missing_hist,
+        )
         return body, state, full_to_orig, {"mode": "user_followup", "turn_count": len(turns)}
 
-    # Case 2: Fresh turn OR tool-results / stateless continuation
-    # Share a session_id for up to 3 consecutive turns per Codex thread so Trae CN's
-    # billing page groups child commands under ONE [+] project row, then auto-rotate
-    # before Trae's 4th-turn 4000105 (missing history count exceeded) gate.
-    conv_id, group_slot = _alloc_v3_session_id(cache_key, force_fresh=force_fresh)
+    # Case 2: Fresh turn OR tool-results / stateless continuation.
+    # Reuse ONE deterministic session_id per Codex thread and echo incremental `missing_history`
+    # from the previous turn so Trae CN keeps all turns under a single [+] project row with zero 4000105.
+    conv_id, _group_slot = _alloc_v3_session_id(
+        cache_key, force_fresh=force_fresh, rotate_session=rotate_session,
+    )
 
     eff_key = cache_key or ("v3a_ephem::%s::%s::%s" % (uid, model_key, conv_id))
     new_state = V5SessionState(eff_key, conv_id)
@@ -2534,10 +2627,9 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
     v3_budget = v3_context_max_chars(use_max_mode=max_mode_active)
     v3_cap = v3_tool_cap(use_max_mode=max_mode_active)
     root_title = _first_user_preview(turns, max_chars=240) or "Continue task"
-    if group_slot == 1:
-        billing_title = root_title
-    else:
-        billing_title = _latest_command_preview(turns, max_chars=120) or root_title
+    # Always pin the root project title (never leak raw tool calls like `apply_patch {"input"` as a project name)
+    billing_title = root_title
+    missing_hist = [] if rotate_session else _get_v3_missing_history(cache_key, conv_id)
 
     # Always use the unified append-only epoch transcript (including single-user Turn 1)
     # so Turn 1 -> Turn 2 achieves byte-for-byte KV-cache prefix alignment with zero user truncation.
@@ -2562,7 +2654,10 @@ def build_v3_agent_request(account, payload, model_key, display_name=None, sessi
             "rule_type": "always_apply",
         })
 
-    body = _base_body(conv_id, user_txt, raw_rules=raw_rules, billing_title=billing_title)
+    body = _base_body(
+        conv_id, user_txt, raw_rules=raw_rules,
+        billing_title=billing_title, missing_history=missing_hist,
+    )
     return body, new_state, full_to_orig, {"mode": "fresh", "turn_count": len(turns)}
 
 
@@ -2573,7 +2668,8 @@ class V3AgentStreamResponse:
     is_v3_agent = True
 
     def __init__(self, raw_resp, state, full_to_orig, turn_count, store=None,
-                 account=None, client_meta=None, timeout=180, request_body=None):
+                 account=None, client_meta=None, timeout=180, request_body=None,
+                 rotate_retry_fn=None):
         self.raw_resp = raw_resp
         self.state = state
         self.full_to_orig = full_to_orig or {}
@@ -2583,6 +2679,8 @@ class V3AgentStreamResponse:
         self.client_meta = client_meta
         self.timeout = timeout
         self.request_body = request_body
+        self._rotate_retry_fn = rotate_retry_fn
+        self._rotated_retried = False
 
     def close(self):
         try:
@@ -2618,6 +2716,38 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
         before_send(body)
     data = _encode_json_body(body)
     req = urllib.request.Request(V3_AGENT_CREATE_URL, data=data, headers=headers, method="POST")
+    def _make_rotate_retry_fn(eff_agent=None, eff_max=None):
+        def _retry():
+            headers_rot = build_v3_agent_headers(account, client_meta=client_meta)
+            body_rot, state_rot, full_rot, meta_rot = build_v3_agent_request(
+                account, payload, model_key,
+                display_name=display_name, session_key=session_key,
+                store=used_store, force_fresh=True, rotate_session=True,
+                agent_type_override=eff_agent,
+                remote_agent_models=remote_agent_models,
+                device_id=headers_rot.get("X-Device-Id") or "",
+                ide_version=headers_rot.get("X-Ide-Version") or "3.4.38",
+                use_max_mode=use_max_mode if eff_max is None else eff_max,
+                active_image_ids=active_image_ids,
+            )
+            if before_send is not None:
+                before_send(body_rot)
+            req_rot = urllib.request.Request(
+                V3_AGENT_CREATE_URL,
+                data=_encode_json_body(body_rot),
+                headers=headers_rot,
+                method="POST",
+            )
+            raw_rot = urllib.request.urlopen(req_rot, timeout=timeout)
+            return V3AgentStreamResponse(
+                raw_rot, state_rot, full_rot, meta_rot.get("turn_count", 0),
+                store=used_store, account=account, client_meta=client_meta,
+                timeout=timeout, request_body=body_rot, rotate_retry_fn=None,
+            )
+        return _retry
+
+    eff_retry_agent = None
+    eff_retry_max = None
     try:
         raw_resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
@@ -2690,6 +2820,7 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
                         raw_resp, state, full_to_orig, meta.get("turn_count", 0),
                         store=used_store, account=account, client_meta=client_meta,
                         timeout=timeout, request_body=body,
+                        rotate_retry_fn=_make_rotate_retry_fn(eff_agent=cur_agent, eff_max=False),
                     )
                 except urllib.error.HTTPError as exc_std:
                     if exc_std.code in (400, 422):
@@ -2726,22 +2857,28 @@ def open_v3_agent_chat(account, payload, model_key, display_name=None, session_k
             _remember_v5_agent_type(model_key, alt_agent)
             state, full_to_orig, meta = state2, full_to_orig2, meta2
             body = body2
+            eff_retry_agent, eff_retry_max = alt_agent, False
         else:
             raise
     return V3AgentStreamResponse(
         raw_resp, state, full_to_orig, meta.get("turn_count", 0),
         store=used_store, account=account, client_meta=client_meta,
         timeout=timeout, request_body=body,
+        rotate_retry_fn=_make_rotate_retry_fn(eff_agent=eff_retry_agent, eff_max=eff_retry_max),
     )
 
 
-def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, client_meta=None, timeout=180):
-    """Auto-reply when v3/create_agent_task only called Trae-internal tools (e.g. ExperienceRecall)."""
+def _open_v3_agent_internal_continuation(account, orig_body, internal_slots, client_meta=None,
+                                         timeout=180, missing_history=None):
+    """Auto-reply when v3/create_agent_task only called Trae-internal tools (e.g. ExperienceRecall).
+
+    Reuses the caller's conversation_id/session_id and echoes incremental `missing_history`
+    so internal auto-continuations stay grouped under the same Trae billing project row.
+    """
     cont_body = dict(orig_body)
-    new_cid = uuid.uuid4().hex[:24]
-    cont_body["conversation_id"] = new_cid
-    cont_body["session_id"] = new_cid
     cont_body.pop("history_id_list", None)
+    if missing_history:
+        cont_body["missing_history"] = list(missing_history)
     names = ", ".join(sorted({s.get("name") or s.get("mapped_name") or "internal_tool" for s in internal_slots.values()}))
     note = (
         "\n\n[System Note]: The internal tool(s) (%s) are unavailable in this environment. "
@@ -2809,6 +2946,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
 
     cur_event = ""
     seen_events = []
+    turn_history_data = []
     last_queue_pos = None
     last_queue_ts = 0.0
     for raw_line in v3_resp:
@@ -2841,21 +2979,51 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
         if cur_event == "history":
             hd = obj.get("history_data") if isinstance(obj.get("history_data"), dict) else {}
             hid = str(hd.get("history_id") or "").strip()
-            if hid and state is not None and hid not in state.history_id_list:
-                state.history_id_list.append(hid)
+            if hid:
+                if state is not None and hid not in state.history_id_list:
+                    state.history_id_list.append(hid)
+                if not any(str(x.get("history_id") or "") == hid for x in turn_history_data):
+                    turn_history_data.append(hd)
             continue
 
         if cur_event == "error" or obj.get("error"):
+            code = _extract_error_code(obj)
+            msg = format_upstream_error_message(obj, default_msg="v3 agent error")
+            is_4000105 = _is_v3_missing_history_exceeded(code, msg)
+            if (
+                is_4000105
+                and not has_text
+                and not has_reasoning
+                and not tool_slots
+                and callable(getattr(v3_resp, "_rotate_retry_fn", None))
+                and not getattr(v3_resp, "_rotated_retried", False)
+            ):
+                if state is not None:
+                    _invalidate_v3_session_group(state.key)
+                    if store is not None:
+                        store.invalidate(state)
+                retry_resp = v3_resp._rotate_retry_fn()
+                retry_resp._rotated_retried = True
+                try:
+                    yield from iter_v3_agent_deltas(
+                        retry_resp,
+                        terminal_checker=terminal_checker,
+                        status_mapper=status_mapper,
+                        upstream_error_cls=upstream_error_cls,
+                        invalid_args_cls=invalid_args_cls,
+                    )
+                finally:
+                    retry_resp.close()
+                return
             if state is not None:
-                _invalidate_v3_session_group(state.key)
+                if is_4000105:
+                    _invalidate_v3_session_group(state.key)
                 if store is not None:
                     store.invalidate(state)
             if callable(terminal_checker):
                 term = terminal_checker(obj)
                 if term is not None:
                     raise term
-            code = _extract_error_code(obj)
-            msg = format_upstream_error_message(obj, default_msg="v3 agent error")
             if callable(status_mapper):
                 st, _, kind = status_mapper(code, msg)
                 tag = " content_policy_rejected" if kind == "content_policy_rejected" and not is_content_policy_error(msg) else ""
@@ -2957,6 +3125,7 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 v3_resp.account, v3_resp.request_body, tool_slots,
                 client_meta=getattr(v3_resp, "client_meta", None),
                 timeout=getattr(v3_resp, "timeout", 180),
+                missing_history=turn_history_data or None,
             )
             cont_resp = V3AgentStreamResponse(
                 cont_raw, state, full_to_orig, turn_count, store=store,
@@ -2964,8 +3133,10 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
                 client_meta=getattr(v3_resp, "client_meta", None),
                 timeout=getattr(v3_resp, "timeout", 180),
                 request_body=cont_body,
+                rotate_retry_fn=getattr(v3_resp, "_rotate_retry_fn", None),
             )
             cont_resp._internal_hops = getattr(v3_resp, "_internal_hops", 0) + 1
+            cont_resp._rotated_retried = getattr(v3_resp, "_rotated_retried", False)
             try:
                 yield from iter_v3_agent_deltas(
                     cont_resp,
@@ -2979,10 +3150,8 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
             return
 
     if only_loaders:
-        if state is not None:
-            _invalidate_v3_session_group(state.key)
-            if store is not None:
-                store.invalidate(state)
+        if state is not None and store is not None:
+            store.invalidate(state)
         loader_names = ",".join(sorted({
             str(s.get("mapped_name") or s.get("name") or "ToolSearch")
             for s in tool_slots.values()
@@ -2994,15 +3163,15 @@ def iter_v3_agent_deltas(v3_resp, terminal_checker=None, status_mapper=None,
 
     finish_is_length = finish_reason in ("length", "max_tokens")
     if not tool_slots and not has_text and not (has_reasoning and finish_is_length):
-        if state is not None:
-            _invalidate_v3_session_group(state.key)
-            if store is not None:
-                store.invalidate(state)
+        if state is not None and store is not None:
+            store.invalidate(state)
         st = 400 if is_content_policy_error(finish_reason) else 502
         raise upstream_error_cls(
             st, _empty_content_detail("v3/create_agent_task", seen_events, finish_reason, reasoning_only=has_reasoning))
 
-    # Persist updated session history for subsequent user follow-ups
+    # Persist incremental `missing_history` and session history for subsequent turns on the SAME session_id
+    if state is not None and turn_history_data:
+        _set_v3_missing_history(state.key, state.conversation_id, turn_history_data)
     if state is not None and state.history_id_list and store is not None:
         state.turn_count = turn_count
         state.pending_tool_calls = {}

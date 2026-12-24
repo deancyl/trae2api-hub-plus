@@ -1,3 +1,32 @@
+## [1.16.1] - 2026-12-24
+
+### 根治修复：Trae CN `v3/create_agent_task` 同一项目会话全程归并进唯一 `session_id`（告别 3 轮拆行与 `apply_patch` 误作标题），并清理双层 `session_key`
+
+**白话总结**：
+1. **彻底解决同一项目在 Trae CN 积分统计里被拆成十几行的问题**：通过逆向本机 Trae CN 桌面端（`harness.dll`）并实网压测确认，之前触发 `4000105`（missing history count exceeded）的真正原因不是服务端限死 3 轮，而是请求没回传上一轮 SSE `event:history` 下发的 `history_data`。补齐增量 `missing_history` 回传后，同一个 Codex 会话全程复用唯一 1 个确定性 `session_id`，不再每 3 轮强制拆行。
+2. **彻底消除 `apply_patch {"input"` 变成项目名称**：所有请求统一固定使用真实任务目标 `root_title` 作为 `user_input` 首行标题，内部工具（如 `ExperienceRecall`）自动续跳也复用原 `session_id`，普通报错/空响应不再提前销毁 `session_id`。
+3. **顺手修复 `open_upstream()` 双层 `session_key` 包装**：已由 `Handler._scoped_session_key()` 隔离过的会话键不再被重复包裹一层 `session_scope`，键结构更清晰且保持跨 API Key 严格隔离。
+
+**技术细节**：
+1. **`trae_v5_client.py`**：
+   - 取消默认 3 轮强制轮换：`_v3_session_group_max_turns()` 默认返回 `0`（不限制；显式设置 `TRAE_V3_SESSION_GROUP_MAX_TURNS>0` 时仍可按上限轮换），`_alloc_v3_session_id()` 默认分配确定性 `_deterministic_oid(cache_key)`。
+   - 新增 `_V3_LAST_HISTORY_DATA`（最多 `256` 个会话、单会话上限 `512 KB`）、`_get_v3_missing_history()` 与 `_set_v3_missing_history()`：在 `iter_v3_agent_deltas()` 中收集本轮 `event:history` 下发的 `history_data` 对象，并于正常结束时原子缓存；`build_v3_agent_request()` 的 `user_followup` 与 `fresh` 分支均自动附带上一轮增量 `missing_history`。
+   - `billing_title` 统一固定为真实任务目标 `root_title`；`_open_v3_agent_internal_continuation()` 复用原 `conversation_id` / `session_id` 并透传 `missing_history`。
+   - 故障边界收敛：普通错误、`only_loaders` 与空响应仅失效 `store` 中的 `history_id_list`，保留同一 `session_id`；若网关重启丢失内存 `missing_history` 后真实命中 `4000105` 且尚未输出内容，通过 `_make_rotate_retry_fn()`（覆盖标准、`mode_type=2` 回退与 `agent_type` 翻转分支）自动轮换 `session_id` 透明重试 1 次。
+2. **`trae_proxy.py`**：
+   - `VERSION` 升至 `1.16.1`。
+   - `_check_outbound_context()` 在调用 `_enforce_solo_context()` 前剔除 `missing_history` 同步元数据，避免重复计入本地上下文 token 估算。
+   - `open_upstream()` 在 `session_key` 已是 `(session_scope, raw)` 二元组时不再重复包裹 `session_scope`（范围不一致时仍强制重新隔离）。
+3. **测试更新**：
+   - `test_v5_client.py`：将原“3 轮轮换”测试更新为“同 `session_id` + 增量 `missing_history` + 固定 `root_title`”契约，新增 `4000105` 透明轮换重试与内部续跳复用 `session_id` 断言。
+   - `test_session_affinity.py`：新增 `test_prescoped_session_key_is_not_double_wrapped`。
+   - `test_issue_solo_groups.py`：版本断言同步至 `1.16.1`。
+
+**实测验证结果**：
+- **上游协议压测**：纯多轮 `user_followup` + 增量 `missing_history` **12/12 PASS**（零 `4000105`，第 12 轮仍精准回忆第 1 轮口令，商业账单 `cache_read_token` 命中率 **96.7%**，`66944/69238`，消耗 `0.33` 积分）；无状态带 MCP 工具调用 **8/8 PASS**（零 `4000105`，命中率 **94.9%**，`117376/123735`，消耗 `6.26` 积分）。
+- **端到端网关实测**：通过本地 `/v1/responses` 连发 6 轮带 `function_call_output` 的 `DeepSeek-V4.1-Flash-1214` 请求 → **6/6 HTTP 200**，Trae 官方 `get_session_usage` 确认全部归并至同一 `session_id`，`input_token = 31458`（精确等于 6 轮之和 `5128+5184+5225+5266+5307+5348`），`cache_read_token = 28800`（命中率 **91.6%**，消耗 `0.58` 积分）。
+- **自动化回归**：`unittest`（`test_v5_client` / `test_session_affinity` / `test_v5_image_upload` / `test_epoch_agents_pin` / `test_context_estimate_images` / `test_channel_cooldown` / `test_issue_solo_groups` / `test_issue_solo_images` / `test_issue_empty_cooldown` / `test_protocol_drift`）全绿，`_test_trae.py` **253/253 PASS**，`test_issue_solo.py` **52/52 PASS**。
+
 ## [1.16.0] - 2026-12-23
 
 ### 新特性与根治：接入 Trae CN 3.4.42 官方三步 TOS 图片上传，`v5/generate` 与 `v3/create_agent_task` 原生看图彻底摆脱 `v3/llm_utils_chat` `4011` 限流

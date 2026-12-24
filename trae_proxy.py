@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.16.0"
+VERSION = "1.16.1"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -7930,9 +7930,14 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         client_meta = _detect_trae_cn_client_meta()
 
         def _check_outbound_context(outbound_body):
+            # Exclude v3 `missing_history` sync metadata so echoed prior-turn records
+            # never double-count against the local context token budget.
+            check_obj = outbound_body
+            if isinstance(outbound_body, dict) and "missing_history" in outbound_body:
+                check_obj = {k: v for k, v in outbound_body.items() if k != "missing_history"}
             _enforce_solo_context(
                 payload, display_name, model_key, realm="cn",
-                content_override=outbound_body,
+                content_override=check_obj,
             )
 
         _cn_meta = catalog_meta_for(model_key or display_name, "cn") or {}
@@ -10161,8 +10166,10 @@ def open_upstream(payload, session_key=None, target_realm=None, usage_ctx=None, 
     if session_key and session_scope:
         # Affinity is per caller: two API keys that happen to use the same
         # conversation id (or the same prompt prefix) must not be able to pin
-        # each other onto one upstream account.
-        session_key = (session_scope, session_key)
+        # each other onto one upstream account. Avoid double-wrapping keys
+        # already produced by Handler._scoped_session_key() -> ((kind, key_id), raw).
+        if not (isinstance(session_key, tuple) and len(session_key) == 2 and session_key[0] == session_scope):
+            session_key = (session_scope, session_key)
 
     model_key = solo_model or trae_catalog.resolve_upstream_key(model, realm=realm)
     if solo_model:
