@@ -6018,7 +6018,16 @@ function renderAvailableModels(){
     // 当前是否正处于低谷时段：优先后端字段，再按浏览器本地时间即时复算
     // （窗口跨午夜，如 22:00-08:00；看板刷新间隔内也会随时间自动切换）
     let activeNow = !!m.off_peak_active_now;
-    if(promo && promo.window_start && promo.window_end){
+    if(promo && Array.isArray(promo.time_windows) && promo.time_windows.length){
+      const nowD = new Date();
+      const wd = nowD.getDay() === 0 ? 7 : nowD.getDay();
+      const cur = nowD.getHours() * 60 + nowD.getMinutes();
+      activeNow = promo.time_windows.some(w => {
+        if(!w || w.start_minute == null || w.end_minute == null) return false;
+        const days = (Array.isArray(w.weekdays) && w.weekdays.length) ? w.weekdays : [1,2,3,4,5,6,7];
+        return days.includes(wd) && cur >= Number(w.start_minute) && cur < Number(w.end_minute);
+      });
+    } else if(promo && promo.window_start && promo.window_end){
       const toMin = s => { const p = String(s).split(':'); return (parseInt(p[0],10)||0)*60 + (parseInt(p[1],10)||0); };
       const nowD = new Date();
       const cur = nowD.getHours() * 60 + nowD.getMinutes();

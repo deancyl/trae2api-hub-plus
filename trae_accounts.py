@@ -38,8 +38,10 @@ try:
     from trae_client import IDE_VERSION_CODE as _DEFAULT_VERSION_CODE
     from trae_client import REALMS as _CLIENT_REALMS
     _DEFAULT_CN_UA = _CLIENT_REALMS["cn"]["ua"]
+    _DEFAULT_CN_VERSION_CODE = _CLIENT_REALMS["cn"].get("version_code") or _DEFAULT_VERSION_CODE
 except Exception:
     _DEFAULT_VERSION_CODE = "20261216"
+    _DEFAULT_CN_VERSION_CODE = _DEFAULT_VERSION_CODE
     _DEFAULT_CN_UA = "Trae CN/3.4.38"
 
 # ---------------------------------------------------------------------------
@@ -51,7 +53,7 @@ REALMS = {
         "core": "https://trae-api-cn.mchost.guru",
         "account": "https://api.trae.com.cn",
         "ua": _DEFAULT_CN_UA,
-        "version_code": _DEFAULT_VERSION_CODE,
+        "version_code": _DEFAULT_CN_VERSION_CODE,
         "region": "CN",
         "ai_region": "CN",
         "domain": "trae.com.cn",

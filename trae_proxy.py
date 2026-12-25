@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.16.2"
+VERSION = "1.16.3"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -4108,6 +4108,124 @@ def _parse_hhmm(value):
         return None
 
 
+def _tz_offset_hours(tz=None):
+    """Parse fixed UTC offset hours; Asia/Shanghai / Asia/Singapore default to +8."""
+    offset_hours = 8
+    if isinstance(tz, str) and tz.upper().startswith("UTC"):
+        m = re.search(r"UTC([+-]\d{1,2})", tz.upper())
+        if m:
+            offset_hours = int(m.group(1))
+    return offset_hours
+
+
+def _fmt_minute_hhmm(minute):
+    """Format minute offset [0..1440] as HH:MM."""
+    val = max(0, min(1440, int(minute)))
+    if val == 1440:
+        return "24:00"
+    return "%02d:%02d" % (val // 60, val % 60)
+
+
+def off_peak_active_now_windows(time_windows, tz=None, now=None):
+    """判断当前时刻是否处于官方 CN activity_discount.data.off_peak.time_windows 内。
+
+    每个窗口形如 {"weekdays": [1..7], "start_minute": 0, "end_minute": 540}（左闭右开）。
+    无 tzdata 依赖，未知/Asia/Shanghai 时区按 UTC+8 兜底。
+    """
+    if not isinstance(time_windows, list) or not time_windows:
+        return None
+    if now is None:
+        now = time.time()
+    import datetime
+    utc = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    local = utc + datetime.timedelta(hours=_tz_offset_hours(tz))
+    wd = local.isoweekday()
+    cur = local.hour * 60 + local.minute
+    valid_any = False
+    for win in time_windows:
+        if not isinstance(win, dict):
+            continue
+        try:
+            sm = int(win["start_minute"])
+            em = int(win["end_minute"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        days = win.get("weekdays")
+        if not isinstance(days, list) or not days:
+            days = [1, 2, 3, 4, 5, 6, 7]
+        valid_any = True
+        if wd in days and sm <= cur < em:
+            return True
+    return False if valid_any else None
+
+
+def _summarize_off_peak_windows(time_windows):
+    """将官方 time_windows 压缩为主窗口 (window_start, window_end) 与可读描述。"""
+    if not isinstance(time_windows, list) or not time_windows:
+        return ("", "", "")
+    by_days = {}
+    for win in time_windows:
+        if not isinstance(win, dict):
+            continue
+        try:
+            sm = int(win["start_minute"])
+            em = int(win["end_minute"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        raw_days = win.get("weekdays") or [1, 2, 3, 4, 5, 6, 7]
+        dkey = tuple(sorted({int(d) for d in raw_days if 1 <= int(d) <= 7}))
+        if not dkey:
+            continue
+        by_days.setdefault(dkey, []).append((sm, em))
+    if not by_days:
+        return ("", "", "")
+
+    def _day_label(dkey):
+        if dkey == (1, 2, 3, 4, 5, 6, 7):
+            return "每日"
+        if dkey == (1, 2, 3, 4, 5):
+            return "工作日"
+        if dkey == (6, 7):
+            return "周末"
+        names = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "日"}
+        return "周" + "".join(names[d] for d in dkey)
+
+    def _collapse_spans(spans):
+        ordered = sorted(spans)
+        if any(s == 0 and e == 1440 for s, e in ordered):
+            return [("00:00", "24:00", True)]
+        tail = next(((s, e) for s, e in ordered if e == 1440 and s > 0), None)
+        head = next(((s, e) for s, e in ordered if s == 0 and e < 1440), None)
+        out = []
+        used = set()
+        if tail and head:
+            out.append((_fmt_minute_hhmm(tail[0]), _fmt_minute_hhmm(head[1]), False))
+            used.add(tail)
+            used.add(head)
+        for s, e in ordered:
+            if (s, e) not in used:
+                out.append((_fmt_minute_hhmm(s), _fmt_minute_hhmm(e), False))
+        return out
+
+    primary_start = ""
+    primary_end = ""
+    parts = []
+    # Prefer daily or weekday windows first for primary_start/primary_end
+    for dkey in sorted(by_days.keys(), key=lambda k: (0 if len(k) == 7 else (1 if k == (1, 2, 3, 4, 5) else 2), k)):
+        lbl = _day_label(dkey)
+        collapsed = _collapse_spans(by_days[dkey])
+        if len(collapsed) == 1 and collapsed[0][2]:
+            parts.append(lbl + "全天")
+            continue
+        segs = []
+        for ws, we, _all_day in collapsed:
+            if not primary_start:
+                primary_start, primary_end = ws, we
+            segs.append("%s-%s" % (ws, we))
+        parts.append(lbl + " " + "、".join(segs))
+    return (primary_start, primary_end, "；".join(parts))
+
+
 def off_peak_active_now(window_start, window_end, tz=None, now=None):
     """判断当前时刻是否处于官方低谷（Off-Peak）时段。
 
@@ -4123,13 +4241,7 @@ def off_peak_active_now(window_start, window_end, tz=None, now=None):
     if now is None:
         now = time.time()
     import datetime
-    offset_hours = 8
-    if isinstance(tz, str):
-        if tz.upper().startswith("UTC"):
-            m = re.search(r"UTC([+-]\d{1,2})", tz.upper())
-            if m:
-                offset_hours = int(m.group(1))
-        # Asia/Shanghai / Asia/Singapore -> +8（默认即 8）
+    offset_hours = _tz_offset_hours(tz)
     utc = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
     local = utc + datetime.timedelta(hours=offset_hours)
     cur = local.hour * 60 + local.minute
@@ -4444,8 +4556,14 @@ def model_entry(mid, meta, realm=None):
             cr_val = None
     else:
         cr_val = None
-    disc_data = (feats.get("activity_discount") or {}).get("data") or {}
+    act_disc = feats.get("activity_discount") if isinstance(feats.get("activity_discount"), dict) else {}
+    disc_data = act_disc.get("data") if isinstance(act_disc.get("data"), dict) else {}
     cur_disc = disc_data.get("current") if isinstance(disc_data.get("current"), dict) else {}
+    off_peak_cfg = (
+        disc_data.get("off_peak")
+        if act_disc.get("enable") and isinstance(disc_data.get("off_peak"), dict)
+        else {}
+    )
     if price_now is None and cr_val is not None:
         price_now = cr_val
     promo = meta.get("promotion") if isinstance(meta.get("promotion"), dict) else {}
@@ -4456,6 +4574,8 @@ def model_entry(mid, meta, realm=None):
         peak = promo.get("before_promotion_price_factor")
     elif meta.get("original_price_factor") is not None:
         peak = meta.get("original_price_factor")
+    elif off_peak_cfg.get("before_consumption_rate") is not None:
+        peak = off_peak_cfg.get("before_consumption_rate")
     elif cur_disc.get("before_consumption_rate") is not None:
         peak = cur_disc.get("before_consumption_rate")
     if peak is not None:
@@ -4465,8 +4585,10 @@ def model_entry(mid, meta, realm=None):
     # 报出的低谷价就会等于峰价（看板/客户端据此算错费用）。
     discount = promo.get("discount_factor")
     valley = None
+    if off_peak_cfg.get("after_consumption_rate") is not None:
+        valley = off_peak_cfg.get("after_consumption_rate")
     try:
-        if peak is not None and discount and 0 < float(discount) <= 1:
+        if valley is None and peak is not None and discount and 0 < float(discount) <= 1:
             valley = round(float(peak) * float(discount), 4)
     except (TypeError, ValueError):
         valley = None
@@ -4502,6 +4624,42 @@ def model_entry(mid, meta, realm=None):
                                      promo.get("window_end"),
                                      tz=promo.get("timezone"))
         item["off_peak_active_now"] = bool(active)
+    elif off_peak_cfg:
+        tw = off_peak_cfg.get("time_windows") if isinstance(off_peak_cfg.get("time_windows"), list) else []
+        tz = off_peak_cfg.get("time_zone") or "Asia/Shanghai"
+        ws, we, tw_desc = _summarize_off_peak_windows(tw)
+        disc_pct = off_peak_cfg.get("discount")
+        disc_factor = None
+        try:
+            if disc_pct is not None:
+                disc_factor = round(float(disc_pct) / 100.0, 4)
+        except (TypeError, ValueError):
+            disc_factor = None
+        if disc_factor is not None:
+            pct_10 = disc_factor * 10
+            badge_txt = ("%g折低谷" % pct_10) if 0 < disc_factor < 1 else "低谷优惠"
+        else:
+            badge_txt = "低谷优惠"
+        if ws or we or tw:
+            item["off_peak"] = {
+                "active": True,
+                "window_start": ws or None,
+                "window_end": we or None,
+                "time_windows": tw,
+                "timezone": tz,
+                "discount_factor": disc_factor,
+                "badge": badge_txt,
+                "badge_en": "Off-Peak",
+                "description": tw_desc,
+                "description_en": tw_desc,
+                "link": "",
+            }
+            if ws and we:
+                item["off_peak_window"] = "%s-%s" % (ws, we)
+            active = off_peak_active_now_windows(tw, tz=tz)
+            if active is None and ws and we:
+                active = off_peak_active_now(ws, we, tz=tz)
+            item["off_peak_active_now"] = bool(active)
     if meta.get("original_price_factor") is not None:
         item["original_price_factor"] = meta.get("original_price_factor")
     if meta.get("is_free") is not None:
@@ -7310,7 +7468,7 @@ _CN_REALM_LOCK = threading.Lock()
 
 
 def _sync_cn_realm_meta(meta):
-    """Mirror refreshed Trae CN client metadata into TRAE_REALMS['cn']."""
+    """Mirror refreshed Trae CN client metadata into TRAE_REALMS['cn'] and trae_accounts.REALMS['cn']."""
     if not isinstance(meta, dict):
         return
     ua = str(meta.get("ua") or "").strip()
@@ -7322,6 +7480,8 @@ def _sync_cn_realm_meta(meta):
         updates["version_code"] = ver_code
     if updates:
         TRAE_REALMS["cn"].update(updates)
+        if isinstance(trae_accounts.REALMS.get("cn"), dict):
+            trae_accounts.REALMS["cn"].update(updates)
 
 
 def _detect_trae_cn_client_meta(force=False, product_path=None):

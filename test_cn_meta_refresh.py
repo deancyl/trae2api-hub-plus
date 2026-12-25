@@ -52,6 +52,7 @@ class TestCnMetaRefresh(unittest.TestCase):
         for k in self._env_keys:
             os.environ.pop(k, None)
         self._orig_client_cn = dict(trae_client.REALMS["cn"])
+        self._orig_accounts_cn = dict(trae_accounts.REALMS["cn"])
         self._orig_proxy_cn = dict(trae_proxy.TRAE_REALMS["cn"])
         self._orig_last_prod = dict(trae_client._CN_LAST_PROD)
         self._orig_meta_state = (
@@ -70,6 +71,7 @@ class TestCnMetaRefresh(unittest.TestCase):
             else:
                 os.environ[k] = v
         trae_client.REALMS["cn"].update(self._orig_client_cn)
+        trae_accounts.REALMS["cn"].update(self._orig_accounts_cn)
         trae_proxy.TRAE_REALMS["cn"].update(self._orig_proxy_cn)
         with trae_client._CN_META_LOCK:
             trae_client._CN_LAST_PROD.clear()
@@ -146,9 +148,11 @@ class TestCnMetaRefresh(unittest.TestCase):
                 self.assertEqual(res2["path"], prod)
                 self.assertEqual(res2["source"], "product.json")
 
-                # Both realm dicts synced
+                # All three realm dicts synced
                 self.assertEqual(trae_client.REALMS["cn"]["ua"], "Trae CN/3.4.42")
                 self.assertEqual(trae_client.REALMS["cn"]["version_code"], "20261222")
+                self.assertEqual(trae_accounts.REALMS["cn"]["ua"], "Trae CN/3.4.42")
+                self.assertEqual(trae_accounts.REALMS["cn"]["version_code"], "20261222")
                 self.assertEqual(trae_proxy.TRAE_REALMS["cn"]["ua"], "Trae CN/3.4.42")
                 self.assertEqual(trae_proxy.TRAE_REALMS["cn"]["version_code"], "20261222")
 
@@ -431,6 +435,16 @@ class TestCnMetaRefresh(unittest.TestCase):
             t2.join(timeout=2.0)
         self.assertEqual(trae_proxy.TRAE_REALMS["cn"]["ua"], "Trae CN/3.4.9")
         self.assertEqual(trae_proxy.TRAE_REALMS["cn"]["version_code"], "20261209")
+
+    def test_accounts_realm_cn_matches_client_realm_on_import(self):
+        self.assertEqual(
+            trae_accounts.REALMS["cn"]["version_code"],
+            trae_client.REALMS["cn"]["version_code"],
+        )
+        self.assertEqual(
+            trae_accounts.REALMS["cn"]["ua"],
+            trae_client.REALMS["cn"]["ua"],
+        )
 
 
 if __name__ == "__main__":

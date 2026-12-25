@@ -1,3 +1,35 @@
+## [1.16.3] - 2026-12-25
+
+### 修复与同步：对齐 Trae CN `3.4.44` 客户端 `version_code`、补齐 `activity_discount.data.off_peak` 峰谷时段解析与同步 CN 模型目录快照
+
+**白话总结**：
+1. **Trae CN 升级 `3.4.44` 后，三处客户端版本号彻底对齐**：之前 `trae_accounts.REALMS["cn"]` 在导入时拿了热更新后的 `ua`（`Trae CN/3.4.44`），却仍卡在旧静态 `version_code`（`20261216`），且运行期热更新漏同步它。现在启动与 60 秒热更新都会让 `trae_client`、`trae_accounts`、`trae_proxy` 三端严格保持一致（`Trae CN/3.4.44` / `20261223`）。
+2. **国内版峰谷 5 折时段终于能准确识别和高亮了**：补齐 Trae CN 新版 `features.activity_discount.data.off_peak`（含多段 `time_windows`）解析。`DeepSeek-V4-Pro`（每日 `22:00-08:00`）、`DeepSeek-V4.1-Flash` / `1214`（工作日 `18:00-09:00` 与 `12:00-14:00`，周末全天）在 `/v1/models` 和看板上都会准确给出峰/谷价与当前是否低谷中；而 `Seed-2.2-Turbo` 这类常驻会员折扣不会被误标成定时低谷。
+3. **同步 Trae CN `3.4.44` 模型目录快照并记录兼容性实测**：单独提交已核对脱敏的 `trae_catalog_cn.json`（新增 `kimi-k3.2-flash` `1M`/`0.13x`/多模态，`doubao-seed-2.2-turbo` 升至 `1M`/`128K`/`max_mode: true`）；实网确认 `3.4.44` 下主通道 `v5/generate`、`v3/create_agent_task`、TOS 3 步传图与超 1M 历史发图全通，旧接口 `v3/llm_utils_chat` 仍持续返回 `403 / 4011`。
+
+**技术细节**：
+1. **`trae_accounts.py` & `trae_proxy.py`（CN 客户端元数据三端对齐）**：
+   - `trae_accounts.py` 启动时将 `REALMS["cn"]["version_code"]` 改为优先读取 `_CLIENT_REALMS["cn"].get("version_code")`，仅在缺失时回退 `_DEFAULT_VERSION_CODE`。
+   - `trae_proxy.py` 的 `_sync_cn_realm_meta()` 在更新 `TRAE_REALMS["cn"]` 的同时同步更新 `trae_accounts.REALMS["cn"]`，覆盖运行期热更新路径。
+2. **`trae_proxy.py` & `dashboard.html`（`activity_discount.data.off_peak` 完整解析）**：
+   - 新增 `_tz_offset_hours()`、`_fmt_minute_hhmm()`、`off_peak_active_now_windows()`（纯标准库实现，支持 `weekdays` 1–7 与 `[start_minute, end_minute)` 左闭右开判断，无 `tzdata` 依赖，默认 UTC+8 / `Asia/Shanghai`）以及 `_summarize_off_peak_windows()`（自动合并跨午夜段并输出可读描述）。
+   - `model_entry()` 在 `promotion` 为空且 `activity_discount.enable` 为真、`data.off_peak` 为 dict 时提取 `price_factor_peak` / `price_factor_valley`、`discount_factor`（`discount / 100`）、`time_windows`、`badge`、`description` 与 `off_peak_active_now`；仅含 `member`/`subsidy` 的常驻折扣不输出 `off_peak`。
+   - `dashboard.html` 在 `promo.time_windows` 存在时按 `weekdays` + 分钟区间精确复算 `activeNow`，兼容旧版 `window_start`/`window_end` 逻辑。
+3. **`trae_catalog_cn.json`（独立提交）**：
+   - 与 Trae CN `3.4.44` `state.vscdb` 逐项核对一致（38 个模型、9 个非空分组，新增 `[]`、缺失 `[]`、字段差异 `0`），敏感扫描零命中。
+4. **测试与版本同步**：
+   - `trae_proxy.py` `VERSION` 与 `test_issue_solo_groups.py` 版本断言同步升至 `1.16.3`。
+   - `test_cn_meta_refresh.py` 备份/恢复 `trae_accounts.REALMS["cn"]`，新增导入对齐与热更新三端同步断言。
+   - 新增 `test_off_peak_discount.py`（4 项用例：跨午夜每日窗口、工作日多段 + 周末全天、纯会员折扣不误标、旧版 `promotion` 兼容）。
+
+**实测验证结果**：
+- **Trae CN `3.4.44` 实网兼容性复验**：
+  - `v3/llm_utils_chat`（合法 Go schema）→ 仍返回 `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`。
+  - `v5/generate`：`deepseek-v4.1-flash-1214` / `kimi-k3.2-flash` / `doubao-seed-2.2-turbo` / `Kuka-T` / `Doubao-Seed-2.1-Pro` / `minimax-m2.7` / `qwen-3.6-plus` / `qwen-3.7-plus` 全部正常返回。
+  - TOS 3 步传图 + `v3/create_agent_task` 多轮看图与记忆（4 轮：`5044 → 5871 → 6713 → 6868`，零 `4000105`）及 `kimi-k3.2-flash` / `doubao-seed-2.2-turbo` / `v5` 原生看图全部正常；本地 `/v1/responses` 超 1M 历史（`raw_est=1,083,638`）发图 **HTTP 200**（`2859ms`）、工具调用 **HTTP 200**（`3062ms`）。
+- **自动化回归**：`test_cn_meta_refresh` + `test_off_peak_discount` **19/19 PASS**；`test_issue_solo_groups` **27/27 PASS**；`_test_trae.py` **253/253 PASS**；`node --check dashboard-v3.js` / `test_issue_dashboard.js`（55 passed）/ `test_oauth_dashboard.js`（29 passed）/ `dashboard.html` 3 个内联 `<script>` 全通过。
+- **线上探针**：三端 `REALMS['cn']` 均为 `Trae CN/3.4.44 20261223`；`/v1/models` 正确输出 `DeepSeek-V4-Pro`（`22:00-08:00`）、`DeepSeek-V4.1-Flash`/`1214`（`工作日 18:00-09:00、12:00-14:00；周末全天`）的 `5折低谷` 元数据；`GET /health` → **HTTP 200**，未登录 `GET /diagnostics/drift` → **HTTP 401**。
+
 ## [1.16.2] - 2026-12-25
 
 ### 根治修复：超长会话发图不再误报本地上下文超限（`> 1,000,000`），并修复图片回退校验顺序、多格式解析与单测账单隔离
