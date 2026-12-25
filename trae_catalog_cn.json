@@ -1,21 +1,21 @@
 {
  "schema": 1,
  "realm": "cn",
- "generated_at": 1797765458,
+ "generated_at": 1798106743,
  "source": {
   "kind": "client-state-vscdb",
   "client": "Trae CN（国内版）",
   "db": "%APPDATA%/Trae CN/User/globalStorage/state.vscdb",
-  "db_mtime": "2026-12-20T19:17:18",
+  "db_mtime": "2026-12-24T18:04:54",
   "key": "<key:45>",
   "groups": {
-   "solo_agent": 24,
+   "solo_agent": 25,
    "agent": 6,
    "solo_coder": 12,
-   "solo_agent_lite": 20,
-   "solo_agent_remote": 24,
-   "solo_work_lite": 19,
-   "solo_work_remote": 19,
+   "solo_agent_lite": 21,
+   "solo_agent_remote": 25,
+   "solo_work_lite": 20,
+   "solo_work_remote": 20,
    "solo_design_lite": 1,
    "solo_design_remote": 1
   }
@@ -1618,6 +1618,127 @@
    "realm": "cn"
   },
   {
+   "name": "kimi-k3.2-flash",
+   "multimodal": true,
+   "is_default": false,
+   "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"use_v2_process\":true}",
+   "display_name": "Kimi-K3.2-Flash",
+   "prompt_max_tokens": 872000,
+   "context_window_size": {
+    "max": [
+     1000000
+    ],
+    "default": 1000000
+   },
+   "is_new": true,
+   "is_beta": false,
+   "model_type": "chat_model",
+   "is_preset": true,
+   "icon": {
+    "dark": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-dark.svg",
+    "light": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/model/kimi-v2-light.svg"
+   },
+   "status": true,
+   "fee_model_level": 2,
+   "max_mode": true,
+   "config_source": 1,
+   "selectable": true,
+   "commercial_info": {
+    "manual_usage": 0,
+    "info": ""
+   },
+   "max_turns": {
+    "default": 100000,
+    "max": 100000
+   },
+   "tags": [],
+   "saas_usage": {
+    "max": 1,
+    "default": 1
+   },
+   "features": {
+    "access": {
+     "data": {
+      "identity_list": [
+       0,
+       5,
+       1,
+       2,
+       3,
+       100
+      ]
+     }
+    },
+    "consumption_rate": {
+     "enable": true,
+     "data": {
+      "rate": 0.13
+     }
+    },
+    "multimodal": {
+     "enable": true
+    },
+    "reasoning": {
+     "enable": true
+    },
+    "video_multimodal": {
+     "enable": true
+    }
+   },
+   "max_tokens": 128000,
+   "max_turn": 100000,
+   "context_window_tokens": {
+    "dev": 350000,
+    "max": 1000000
+   },
+   "reasoning_effort_config": {
+    "support_thinking": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "enable_browser_tools": false,
+   "enable_browser_use_agent": true,
+   "enable_browser_ptc_tools": true,
+   "config_name": "kimi-k3.2-flash",
+   "provider": "",
+   "use_remote_service": true,
+   "upstream_key": "kimi-k3.2-flash",
+   "key": "kimi-k3.2-flash",
+   "groups": [
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_agent_remote",
+    "solo_work_lite",
+    "solo_work_remote"
+   ],
+   "context_window": 1000000,
+   "context_window_max": 1000000,
+   "thinking": {
+    "supported": true,
+    "options": [
+     "light",
+     "high",
+     "extra_high"
+    ],
+    "default_level": "high"
+   },
+   "consumption_rate": 0.13,
+   "price": null,
+   "enabled": true,
+   "aliases": [
+    "Kimi-K3.2-Flash",
+    "kimi-k3-2-flash",
+    "kimik32flash",
+    "kimi-k3.2-flash"
+   ],
+   "chat": true,
+   "realm": "cn"
+  },
+  {
    "name": "mimo-v2.6-flash",
    "multimodal": true,
    "is_default": false,
@@ -2799,12 +2920,12 @@
    "is_default": false,
    "custom_config": "{\"apply_file_path\":true,\"enable_invalid_json_hint\":true,\"is_new_pe\":true,\"native_function_call\":true,\"open_optimize\":true,\"use_v2_process\":true}",
    "display_name": "Seed-2.2-Turbo",
-   "prompt_max_tokens": 224000,
+   "prompt_max_tokens": 872000,
    "context_window_size": {
     "max": [
-     256000
+     1000000
     ],
-    "default": 256000
+    "default": 1000000
    },
    "is_new": true,
    "is_beta": false,
@@ -2816,7 +2937,7 @@
    },
    "status": true,
    "fee_model_level": 2,
-   "max_mode": false,
+   "max_mode": true,
    "config_source": 1,
    "selectable": true,
    "commercial_info": {
@@ -2880,11 +3001,11 @@
      "enable": true
     }
    },
-   "max_tokens": 32000,
+   "max_tokens": 128000,
    "max_turn": 100000,
    "context_window_tokens": {
     "dev": 256000,
-    "max": 256000
+    "max": 1000000
    },
    "reasoning_effort_config": {
     "support_thinking": true,
@@ -2906,8 +3027,8 @@
     "solo_agent",
     "solo_agent_remote"
    ],
-   "context_window": 256000,
-   "context_window_max": 256000,
+   "context_window": 1000000,
+   "context_window_max": 1000000,
    "thinking": {
     "supported": true,
     "options": [
