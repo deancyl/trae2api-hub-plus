@@ -1806,8 +1806,9 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(calls, [V5.V5_GENERATE_URL])
 
     def test_solo_v5_active_turn_images_enforces_raw_budget_before_pool_pick(self):
-        """SOLO payload with active-turn inline images bypasses v5/v3-agent, so
-        _handle_agent_solo must reject over-budget raw history with 400 before POOL.pick."""
+        """When native TOS image upload is disabled, active-turn inline images bypass
+        v5/v3-agent, so _handle_agent_solo must reject over-budget raw history with 400
+        before POOL.pick."""
         payload = self._make_over_limit_long_history_payload()
         payload["messages"][-1] = {
             "role": "user",
@@ -1816,7 +1817,7 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
             ],
         }
-        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1"}), \
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "0"}), \
              mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "100K"}):
             self.assertFalse(P._solo_uses_managed_context(payload))
             h = P.Handler.__new__(P.Handler)
@@ -1837,6 +1838,140 @@ class TestV5RequestAndStateMachine(unittest.TestCase):
         self.assertEqual(captured[0][0], 400)
         self.assertEqual(captured[0][2], "invalid_request_error")
         self.assertIn("Configured local context budget exceeded", captured[0][1])
+
+    def test_solo_v5_active_data_uri_images_uses_managed_context_when_upload_enabled(self):
+        """With TRAE_V5_IMAGE_UPLOAD=1, active-turn data:image/* attachments upload to TOS
+        and route through managed incremental v5/v3-agent, so raw history budget must NOT
+        pre-reject before POOL.pick and image upload."""
+        payload = self._make_over_limit_long_history_payload()
+        payload["messages"][-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="}},
+            ],
+        }
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "1"}), \
+             mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "100K"}):
+            self.assertTrue(P._solo_uses_managed_context(payload))
+            h = P.Handler.__new__(P.Handler)
+            h.path = "/v1/chat/completions"
+            h.headers = {}
+            h.key_info = None
+            h.client_address = ("127.0.0.1", 0)
+            captured = []
+            h._error = lambda status, msg, etype="invalid_request_error": captured.append((status, msg, etype))
+            h._model_precheck = lambda *a, **kw: None
+            h._effective_realm = lambda m: "cn"
+            h._key_id_for_usage = lambda: None
+            fake_pool = mock.MagicMock()
+            fake_pool.pick.return_value = None
+            with mock.patch.object(P, "POOL", fake_pool):
+                h._handle_agent_solo(dict(payload))
+        fake_pool.pick.assert_called_once()
+        self.assertEqual(captured, [(503, "no CN account available", "server_error")])
+
+    def test_solo_v5_active_external_image_url_enforces_raw_budget_before_pool_pick(self):
+        """External http(s) image URLs cannot be uploaded via TOS, so _solo_uses_managed_context
+        must stay False and enforce the raw budget before POOL.pick."""
+        payload = self._make_over_limit_long_history_payload()
+        payload["messages"][-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/pic.png"}},
+            ],
+        }
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "1"}), \
+             mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "100K"}):
+            self.assertFalse(P._solo_uses_managed_context(payload))
+
+    def test_solo_v5_fallback_with_active_image_compacts_before_budget_check(self):
+        """When an active-image long-history request falls back to v3/llm_utils_chat
+        (e.g. TOS upload failure), _open_solo_upstream must compact history BEFORE
+        running _enforce_solo_context so it never falsely 400s on the raw history."""
+        payload = self._make_over_limit_long_history_payload()
+        payload["messages"][-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "check screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ],
+        }
+        fb_calls = []
+
+        def _fake_fb(account, p, model_key, **kwargs):
+            fb_calls.append(p)
+            return mock.MagicMock()
+
+        V5.reset_v5_cooldown()
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "1"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+             mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
+             mock.patch.object(V5, "upload_active_turn_images", side_effect=RuntimeError("tos down")), \
+             mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "100K"}), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=_fake_fb):
+            P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash", session_key="s-img-fb-compact")
+        self.assertEqual(len(fb_calls), 1)
+        self.assertLess(P.estimate_context_tokens({"messages": fb_calls[0]["messages"]}), 100000)
+
+    def test_solo_v5_fallback_with_active_image_rejects_if_still_over_budget_after_compact(self):
+        """Even after compacting for v3/llm_utils_chat fallback, an active-image payload
+        that still exceeds a very tight configured budget must fail with HTTP 400."""
+        payload = self._make_over_limit_long_history_payload()
+        payload["messages"][-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "check screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ],
+        }
+        V5.reset_v5_cooldown()
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "1"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+             mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
+             mock.patch.object(V5, "upload_active_turn_images", side_effect=RuntimeError("tos down")), \
+             mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "1K"}), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=AssertionError("must not send over-budget compacted payload")):
+            with self.assertRaises(P.UpstreamStatus) as ctx:
+                P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash", session_key="s-img-fb-over")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("Configured local context budget exceeded", ctx.exception.detail)
+
+    def test_solo_v5_and_v3_failure_with_active_image_compacts_before_budget_check(self):
+        """If v5/generate and v3/create_agent_task both return 502 for an active-image
+        long-history request, fallback to v3/llm_utils_chat must compact before budget check."""
+        import io
+        import urllib.error
+
+        payload = self._make_over_limit_long_history_payload()
+        payload["messages"][-1] = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "check screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ],
+        }
+
+        def _raise_502(*args, **kwargs):
+            raise urllib.error.HTTPError(
+                V5.V5_GENERATE_URL, 502, "Bad Gateway", {}, io.BytesIO(b"502"),
+            )
+
+        fb_calls = []
+        V5.reset_v5_cooldown()
+        with mock.patch.dict(os.environ, {"TRAE_V5_ENABLED": "1", "TRAE_V5_IMAGE_UPLOAD": "1", "TRAE_V5_STRICT": "0"}), \
+             mock.patch.object(P, "_open_solo_chat", P._ORIG_OPEN_SOLO_CHAT), \
+             mock.patch.object(P.urllib.request, "urlopen", P._ORIG_URLOPEN), \
+             mock.patch.object(V5, "upload_active_turn_images", return_value=["tos-1"]), \
+             mock.patch.object(V5, "open_v5_chat", side_effect=_raise_502), \
+             mock.patch.object(V5, "open_v3_agent_chat", side_effect=_raise_502), \
+             mock.patch.object(P.trae_settings, "model_context", return_value={"deepseek-v4.1-flash": "100K"}), \
+             mock.patch.object(P, "_open_solo_chat_fallback", side_effect=lambda a, p, m, **kw: (fb_calls.append(p), mock.MagicMock())[1]):
+            P._open_solo_upstream(self.acc, payload, "deepseek-v4.1-flash", session_key="s-img-502-fb")
+        V5.reset_v5_cooldown()
+        self.assertEqual(len(fb_calls), 1)
+        self.assertLess(P.estimate_context_tokens({"messages": fb_calls[0]["messages"]}), 100000)
 
     def test_non_solo_chat_and_anthropic_return_400_not_502_on_upstream_status_400(self):
         """When open_upstream raises UpstreamStatus(400) (e.g. enforce_model_context),

@@ -254,6 +254,59 @@ class TestV5ImageUploadAndNativeRouting(unittest.TestCase):
         self.assertIs(resp, fallback_resp)
         m_fb.assert_called_once()
 
+    def test_can_upload_active_turn_images_matrix(self):
+        data_uri_payload = {
+            "messages": [
+                {"role": "user", "content": [{"type": "input_image", "image_url": _png_data_uri()}]},
+            ],
+        }
+        ext_url_payload = {
+            "messages": [
+                {"role": "user", "content": [{"type": "input_image", "image_url": "https://example.com/a.png"}]},
+            ],
+        }
+        mixed_payload = {
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "input_image", "image_url": _png_data_uri()},
+                    {"type": "input_image", "image_url": "https://example.com/a.png"},
+                ]},
+            ],
+        }
+        text_only_payload = {"messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "1"}):
+            self.assertTrue(V5.can_upload_active_turn_images(data_uri_payload))
+            self.assertFalse(V5.can_upload_active_turn_images(ext_url_payload))
+            self.assertFalse(V5.can_upload_active_turn_images(mixed_payload))
+            self.assertFalse(V5.can_upload_active_turn_images(text_only_payload))
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "0"}):
+            self.assertFalse(V5.can_upload_active_turn_images(data_uri_payload))
+
+    def test_data_uri_with_charset_and_anthropic_base64_image_shapes(self):
+        b64 = _png_data_uri().split(",", 1)[1]
+        charset_payload = {
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "DATA:image/png;charset=utf-8;BASE64," + b64}},
+            ]}],
+        }
+        anthropic_payload = {
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+            ]}],
+        }
+        raw_data_payload = {
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "mime_type": "image/png", "data": b64},
+            ]}],
+        }
+        with mock.patch.dict(os.environ, {"TRAE_V5_IMAGE_UPLOAD": "1"}):
+            for label, p in (
+                ("charset", charset_payload),
+                ("anthropic", anthropic_payload),
+                ("raw_data", raw_data_payload),
+            ):
+                self.assertTrue(V5.can_upload_active_turn_images(p), label)
+
 
 if __name__ == "__main__":
     unittest.main()

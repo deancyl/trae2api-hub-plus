@@ -91,7 +91,7 @@ except Exception:                           # ImportError / 语法错误都回�
 
 TRAE_CLIENT_SOURCE = "trae_client" if _trae_client is not None else "embedded"
 
-VERSION = "1.16.1"
+VERSION = "1.16.2"
 
 SOLO_MODEL_ALIASES = {
     "Seed-Code": "Doubao-Seed-Code",
@@ -8073,7 +8073,9 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
             log("solo: v3/create_agent_task error on '%s' (%s) -> fallback to v3/llm_utils_chat"
                 % (model_key, str(exc)[:160]), level="WARN", tag="chat")
         # Falling back to uncompressed v3/llm_utils_chat: enforce budget on the raw full payload now.
-        _enforce_solo_context(payload, display_name, model_key, realm="cn")
+        # Active-image fallbacks compact history below first, then enforce budget on the compacted body.
+        if not has_active_img:
+            _enforce_solo_context(payload, display_name, model_key, realm="cn")
     _deferred_inv_cb = None
     _ch_left_fn = getattr(account, "channel_cooldown_left", None)
     if callable(_ch_left_fn):
@@ -8099,6 +8101,8 @@ def _open_solo_upstream(account, payload, model_key, session_key=None, timeout=1
         else:
             log("solo: active turn carries inline image on '%s' -> routing to v3/llm_utils_chat"
                 % (model_key,), level="INFO", tag="chat")
+        _fb_display_name = str(payload.get("model") or model_key).strip()
+        _enforce_solo_context(payload, _fb_display_name, model_key, realm="cn")
 
     try:
         fb_resp = _attach_response_channel(_open_solo_chat_fallback(
@@ -9256,7 +9260,10 @@ def _solo_uses_managed_context(payload):
         return False
     if not trae_v5_client.v5_enabled():
         return False
-    if trae_v5_client.payload_has_active_turn_images(payload):
+    if (
+        trae_v5_client.payload_has_active_turn_images(payload)
+        and not trae_v5_client.can_upload_active_turn_images(payload)
+    ):
         return False
     return True
 

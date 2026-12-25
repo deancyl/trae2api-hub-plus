@@ -1,3 +1,32 @@
+## [1.16.2] - 2026-12-25
+
+### 根治修复：超长会话发图不再误报本地上下文超限（`> 1,000,000`），并修复图片回退校验顺序、多格式解析与单测账单隔离
+
+**白话总结**：
+1. **彻底解决长会话发截图被本地秒拒 `HTTP 400`（`Configured local context budget exceeded`）**：`v1.16.0` 接入官方 TOS 图片上传后，前置判断是否走托管增量通道的函数仍沿用旧逻辑（看到图片就按“未压缩全量历史”预检），导致 400+ 条消息的老会话一发 229KB 截图就在本地直接被算成 `1,127,078 > 1,000,000` 秒拒。现在只要开启原生传图且图片是可解码 `data:image/*`，就正常放行进托管通道（实际出站估算仅约 `10K`–`36K` token）。
+2. **修复兜底回退顺序与图片格式漏识别**：即使遇到 `v5`/`v3_agent` 或 TOS 上传临时失败需要回退 `v3/llm_utils_chat`，现在也统一改为“先压缩历史、再校验预算”，不再被未压缩历史提前误杀，也不会漏过压缩后仍超限的请求；同时补齐带参数 data-URI（如 `;charset=utf-8;base64,`）、Anthropic `source.base64` 与裸 `mime_type + data` 图片形态解析。
+3. **顺手堵住单测污染真实账单的漏洞**：修复 `test_channel_cooldown.py` 漏隔离 `USAGE_DIR` 的问题，杜绝跑单测时往真实 `usage/usage.jsonl` 写入假报错行。
+
+**技术细节**：
+1. **`trae_v5_client.py`**：
+   - 新增 `can_upload_active_turn_images(payload)`：仅当 `v5_image_upload_enabled()` 为真且活跃轮次全部图片均为可解码 `data:image/*` URI 时返回 `True`（外链 `https://...` 图片仍返回 `False` 走原预检）。
+   - 放宽 `_DATA_URI_IMG_RE` 支持可选 MIME 参数（如 `;charset=utf-8`）及大小写不敏感匹配（`re.S | re.I`）。
+   - `_extract_image_url_from_part()` 对齐 `trae_proxy._flatten_content()`，补齐 Anthropic `source.type == "base64"`（`media_type` / `mime_type` + `data`）与裸 `mimeType` / `mime_type` + `data` 形态，确保 `payload_has_active_turn_images()`、`can_upload_active_turn_images()` 与 `_extract_active_turn_image_urls()` 口径一致。
+2. **`trae_proxy.py`**：
+   - `VERSION` 升至 `1.16.2`。
+   - `_solo_uses_managed_context(payload)` 改为仅在 `payload_has_active_turn_images(payload) and not can_upload_active_turn_images(payload)` 时返回 `False`；真实出站增量体仍由 `_check_outbound_context()` 严格把关。
+   - `_open_solo_upstream()` 在回退 `v3/llm_utils_chat` 时修正校验顺序：无活跃图片保持 raw 预算预检；含活跃图片时统一先执行 `_compact_solo_active_image_payload()`，再对实际出站的压缩体调用 `_enforce_solo_context()`。
+3. **测试更新与隔离**：
+   - `test_v5_client.py`：原 `test_solo_v5_active_turn_images_enforces_raw_budget_before_pool_pick` 显式固定 `TRAE_V5_IMAGE_UPLOAD="0"`；新增 data-URI 放行托管通道、外链图片仍预拦 400、TOS 上传失败先压缩后验预算、`v5`/`v3_agent` 502 回退先压缩后验预算以及压缩后仍超限返回 400 等 5 项回归测试。
+   - `test_v5_image_upload.py`：新增 `can_upload_active_turn_images` 矩阵及 `;charset=utf-8` / Anthropic `source.base64` / 裸 `data` 形态测试。
+   - `test_channel_cooldown.py`：补齐 `mock.patch.object(P, "USAGE_DIR", td)`，防止 `_persist_usage()` 按 `USAGE_DIR` 拼接路径写入真实 `usage/usage.jsonl`。
+   - `test_issue_solo_groups.py`：版本断言同步至 `1.16.2`。
+
+**实测验证结果**：
+- **真机多轮 `v3/create_agent_task` 传图探测**（`billing_title` 锁定 `root_title`）：T1 纯文本建题 → `收到。`（`pt=5090`）；T2 `user_followup` + `image_id`（红/蓝图）→ 准确识别左红右蓝（`pt=5968`）；T3 `fresh`（`tool` `view_image`）+ `image_id` + `missing_history=True`（绿/黄图）→ 准确识别左绿右黄（`pt=5861`）。
+- **本地网关端到端超 1M 历史发图实测**：构造 `RAW_ESTIMATE_TOKENS = 1,144,372`（> `1,000,000`）的长历史 + 活跃 `input_image` 直打 `POST http://127.0.0.1:8791/v1/responses` → **HTTP 200**（`3577ms`），准确回复 `这张图片的左半边是红色，右半边是蓝色。`，`usage.jsonl` 记录 `engine: "v3"`、`prompt_tokens: 35992`。
+- **自动化回归**：`test_v5_client` / `test_v5_image_upload` / `test_channel_cooldown` **124/124 PASS**，`test_context_estimate_images` / `test_issue_solo_images` / `test_issue_solo_groups` / `test_session_affinity` / `test_epoch_agents_pin` / `test_protocol_drift` / `test_issue_empty_cooldown` **76/76 PASS**，`_test_trae.py` **253/253 PASS**，`scripts/check_clean_checkout.py` **PASS**。
+
 ## [1.16.1] - 2026-12-24
 
 ### 根治修复：Trae CN `v3/create_agent_task` 同一项目会话全程归并进唯一 `session_id`（告别 3 轮拆行与 `apply_patch` 误作标题），并清理双层 `session_key`

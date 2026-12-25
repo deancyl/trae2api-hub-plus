@@ -100,7 +100,8 @@ class TestChannelCooldownAndRetryAfter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             log_path = os.path.join(td, "usage.jsonl")
             sum_path = os.path.join(td, "summary.json")
-            with mock.patch.object(P, "USAGE_LOG", log_path), \
+            with mock.patch.object(P, "USAGE_DIR", td), \
+                 mock.patch.object(P, "USAGE_LOG", log_path), \
                  mock.patch.object(P, "USAGE_SUMMARY", sum_path):
                 row_legacy = P.record_error("DeepSeek-V4.1-Flash-1214", 502, "boom", elapsed_ms=10)
                 row_rich = P.record_error(

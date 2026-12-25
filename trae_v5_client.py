@@ -86,7 +86,10 @@ def v5_image_upload_enabled():
     return raw not in ("0", "false", "off", "no")
 
 
-_DATA_URI_IMG_RE = re.compile(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", re.S)
+_DATA_URI_IMG_RE = re.compile(
+    r"^data:(image/[A-Za-z0-9.+-]+)(?:;[A-Za-z0-9.+-]+=[A-Za-z0-9.+-]+)*;base64,(.+)$",
+    re.S | re.I,
+)
 _MIME_TO_EXT = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -199,6 +202,16 @@ def _extract_image_url_from_part(part):
             return val.strip()
         if isinstance(part.get("url"), str):
             return part["url"].strip()
+        source = part.get("source")
+        if isinstance(source, dict) and str(source.get("type") or "").strip().lower() == "base64":
+            mime = str(source.get("media_type") or source.get("mime_type") or "image/png").strip() or "image/png"
+            data = source.get("data")
+            if isinstance(data, str) and data.strip():
+                return "data:%s;base64,%s" % (mime, data.strip())
+        data = part.get("data")
+        if isinstance(data, str) and data.strip():
+            mime = str(part.get("mimeType") or part.get("mime_type") or "image/png").strip() or "image/png"
+            return "data:%s;base64,%s" % (mime, data.strip())
     return ""
 
 
@@ -332,6 +345,16 @@ def upload_image_resource(account, raw_bytes, content_type="image/png", timeout=
         while len(_UPLOADED_IMAGE_CACHE) > _UPLOADED_IMAGE_CACHE_MAX:
             _UPLOADED_IMAGE_CACHE.popitem(last=False)
     return image_id
+
+
+def can_upload_active_turn_images(payload):
+    """Return True when TOS upload is enabled and every active-turn image is a decodable data URI."""
+    if not v5_image_upload_enabled():
+        return False
+    urls = _extract_active_turn_image_urls(payload)
+    if not urls:
+        return False
+    return all(_decode_data_uri_image(url) is not None for url in urls)
 
 
 def upload_active_turn_images(account, payload, timeout=30):
